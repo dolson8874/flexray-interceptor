@@ -1,9 +1,15 @@
-param([Parameter(Mandatory=$true)][string]$Results)
+param(
+    [Parameter(Mandatory=$true)][string]$Results,
+    [ValidateSet(0,100,1000)][int]$EventTickUs=0
+)
 $ErrorActionPreference = 'Stop'
 $pending = @{}
 $snapshots = [System.Collections.Generic.List[object]]::new()
 $identities = [System.Collections.Generic.List[object]]::new()
 $extensions = [System.Collections.Generic.List[object]]::new()
+$eventPending = @{}
+$eventSchema = @{}
+$events = [System.Collections.Generic.List[object]]::new()
 $invalid = 0
 foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
     if ([int]$row.length -ne 8) { $invalid++; continue }
@@ -11,6 +17,7 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
     for ($index = 0; $index -lt 8; $index++) { $bytes[$index] = [Convert]::ToByte($row.data_hex.Substring($index*2,2),16) }
     $time = [double]::Parse($row.time_s,[Globalization.CultureInfo]::InvariantCulture)
     if ($bytes[0] -eq 0x2F) {
+        $eventPending.Remove([int]$row.source)
         $identities.Add([pscustomobject]@{time_s=$time;source=[int]$row.source;firmware=('{0}.{1}.{2}' -f $bytes[1],$bytes[2],$bytes[3]);build_id=[BitConverter]::ToUInt32($bytes,4)})
         continue
     }
@@ -18,12 +25,28 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
         # Retain each record even if its companion is missing from the capture.
         $entry = [ordered]@{time_s=$time;source=[int]$row.source;page=$bytes[0];
             snapshot_seq=$bytes[1];payload_hex=$row.data_hex.Substring(4);
-            fpga_ms=$null;event_seq=$null;event_flags=$null;report_period=$null;missed_events=$null}
+            fpga_ticks=$null;fpga_ms=$null;event_seq=$null;event_flags=$null;report_period=$null;missed_events=$null}
         if ($bytes[0] -eq 0x28) {
-            $entry.fpga_ms=[BitConverter]::ToUInt32($bytes,2)
+            $entry.fpga_ticks=[BitConverter]::ToUInt32($bytes,2)
             $entry.event_seq=$bytes[6]
             $entry.event_flags=$bytes[7]
-        } elseif ($bytes[0] -eq 0x2E -and $bytes[7] -eq 0) {
+            $event = [pscustomobject]@{time_s=$time;source=$entry.source;snapshot_seq=$bytes[1];
+                fpga_ticks=$entry.fpga_ticks;fpga_ms=$null;event_seq=$bytes[6];event_flags=$bytes[7];
+                context_hex=$null;pair_complete=$false}
+            $events.Add($event)
+            $eventPending[$entry.source] = $event
+        } elseif ($bytes[0] -eq 0x29 -and $eventPending.ContainsKey($entry.source)) {
+            $event = $eventPending[$entry.source]
+            $elapsed = $time - $event.time_s
+            if ($event.snapshot_seq -eq $bytes[1] -and $elapsed -ge 0 -and $elapsed -lt 1.5) {
+                $event.context_hex = $entry.payload_hex
+                $event.pair_complete = $true
+            }
+            $eventPending.Remove($entry.source)
+        } elseif ($bytes[0] -eq 0x2E -and $bytes[7] -le 1 -and $bytes[6] -le 1) {
+            $unit = if ($bytes[7] -eq 1) { 100 } else { 1000 }
+            if (!$eventSchema.ContainsKey($entry.source)) { $eventSchema[$entry.source] = $unit }
+            elseif ($eventSchema[$entry.source] -ne $unit) { $eventSchema[$entry.source] = 0 }
             if ($bytes[6] -eq 0) { $entry.report_period=[BitConverter]::ToUInt32($bytes,2) }
             if ($bytes[6] -eq 1) { $entry.missed_events=[BitConverter]::ToUInt32($bytes,2) }
         }
@@ -48,7 +71,12 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
 }
 $snapshots | Export-Csv (Join-Path $Results 'snapshots.csv') -NoTypeInformation
 $identities | Export-Csv (Join-Path $Results 'firmware.csv') -NoTypeInformation
+foreach ($row in @($extensions.ToArray()) + @($events.ToArray())) {
+    $unit = if ($EventTickUs -ne 0) { $EventTickUs } else { $eventSchema[$row.source] }
+    if ($null -ne $row.fpga_ticks -and $unit) { $row.fpga_ms = $row.fpga_ticks * ($unit / 1000.0) }
+}
 $extensions | Export-Csv (Join-Path $Results 'extended_diagnostics.csv') -NoTypeInformation
+$events | Export-Csv (Join-Path $Results 'diagnostic_events.csv') -NoTypeInformation
 if ($snapshots.Count -lt 2 -or $snapshots[-1].time_s -le $snapshots[0].time_s) {
     $summary=[ordered]@{complete_snapshots=$snapshots.Count;identity_records=$identities.Count;
         extension_records=$extensions.Count;invalid_records=$invalid;interval_s=$null}

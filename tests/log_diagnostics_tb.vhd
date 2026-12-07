@@ -15,6 +15,7 @@ architecture test of log_diagnostics_tb is
   signal rst : std_ulogic := '1';
   signal stats : std_ulogic_vector(383 downto 0);
   signal flags : std_ulogic_vector(7 downto 0) := (others => '0');
+  signal context_data : std_ulogic_vector(47 downto 0) := (others => '0');
   function frames_per_period return positive is
   begin
     if EXTENDED then return 11; end if;
@@ -41,9 +42,10 @@ begin
   can_bus <= can_tx and peer_ack;
   a_data <= std_ulogic_vector(to_unsigned(16#321#,11)) & "1000" & x"CAFEBABE11223344";
   diag : entity work.flexray_log_can_diagnostics generic map (
-    ENABLED => true, PERIOD_CYCLES => PERIOD, MAX_AGE_CYCLES => 800000, EXTENDED_DIAGNOSTICS=>EXTENDED)
+    ENABLED => true, PERIOD_CYCLES => PERIOD, MAX_AGE_CYCLES => 800000,
+    EXTENDED_DIAGNOSTICS=>EXTENDED, EVENT_QUEUE_DEPTH=>2)
   port map (src_clk=>src_clk, dst_clk=>dst_clk, rst=>rst, stats=>stats,
-    event_flags=>flags, event_context=>x"443322119988", health_pages=>(others=>'1'),
+    event_flags=>flags, event_context=>context_data, health_pages=>(others=>'1'),
     m_valid=>diag_valid, m_ready=>diag_ready, m_data=>diag_data, dropped_full=>drops, dropped_stale=>stale);
   disabled : entity work.flexray_log_can_diagnostics generic map (PERIOD_CYCLES=>PERIOD)
   port map (src_clk=>src_clk, dst_clk=>dst_clk, rst=>rst, stats=>stats,
@@ -80,20 +82,28 @@ begin
                 report "Firmware identity ID/DLC/version/build byte order mismatch" severity failure;
             elsif p>=9 then
               assert unsigned(data(55 downto 48))=seq severity failure;
-              if seq=0 then
+              if seq/=3 then
                 if p=9 then
-                  assert data(63 downto 56)=x"28" and data(15 downto 0)=x"0003"
-                    report "First simultaneous event overwritten" severity failure;
+                  assert data(63 downto 56)=x"28" severity failure;
+                  case seq is
+                    when 0 => assert data(47 downto 0)=x"000000000003" severity failure;
+                    when 1 => assert data(47 downto 0)=x"000000000180" severity failure;
+                    when 2 => assert data(47 downto 0)=x"180000000310" severity failure;
+                    when others => assert data(47 downto 0)=x"4C0000000420" severity failure;
+                  end case;
                 else
-                  assert data(63 downto 0)=x"2900889911223344" severity failure;
+                  assert data(63 downto 56)=x"29" severity failure;
+                  case seq is
+                    when 0 => assert data(47 downto 0)=x"889911223344" severity failure;
+                    when 1 => assert data(47 downto 0)=x"010203040506" severity failure;
+                    when 2 => assert data(47 downto 0)=x"020304050607" severity failure;
+                    when others => assert data(47 downto 0)=x"030405060708" severity failure;
+                  end case;
                 end if;
-              elsif seq<3 then
-                assert unsigned(data(63 downto 56))=16#2A#+(seq-1)*2+p-9 and
-                  data(47 downto 0)=x"FFFFFFFFFFFF" severity failure;
               else
                 assert data(63 downto 56)=x"2E" severity failure;
-                if p=9 then assert data(47 downto 0)=x"040000000000" severity failure;
-                else assert data(47 downto 0)=x"010000000100" severity failure; end if;
+                if p=9 then assert data(47 downto 0)=x"040000000001" severity failure;
+                else assert data(47 downto 0)=x"010000000101" severity failure; end if;
               end if;
             else
             assert data(67 downto 64)="1000" and unsigned(data(63 downto 56))=16#20#+p and
@@ -142,7 +152,7 @@ begin
       loop wait until rising_edge(dst_clk); exit when a_ready='1'; end loop;
     end loop;
     a_valid<='0';
-    if EXTENDED then wait until wire_frames=46;
+    if EXTENDED then wait until wire_frames=57;
     else wait until wire_frames=20; end if;
     wait for 20 us;
     assert diagnostic_frames=wire_frames-2 and other_frames=2 and unsigned(drops)=0 and unsigned(stale)=0 severity failure;
@@ -152,9 +162,18 @@ begin
     report "TEST_SUMMARY log_diagnostics failures=0"; finish;
   end process;
   process begin
-    wait until rst='0'; wait until falling_edge(src_clk); flags<=x"03";
-    wait until falling_edge(src_clk); flags<=x"80";
-    wait until falling_edge(src_clk); flags<=x"00"; wait;
+    wait until rst='0';
+    flags<=x"03"; context_data<=x"443322119988";
+    wait for 12.5 ns; flags<=x"80"; context_data<=x"060504030201";
+    wait for 12.5 ns; flags<=x"40";
+    wait for 12.5 ns; flags<=x"00";
+    -- Put a new record on the same edge that dequeues from the full FIFO.
+    wait for (PERIOD-4)*12.5 ns;
+    flags<=x"10"; context_data<=x"070605040302";
+    wait for 12.5 ns; flags<=x"00";
+    wait for 5100 us;
+    flags<=x"20"; context_data<=x"080706050403";
+    wait for 12.5 ns; flags<=x"00"; wait;
   end process;
   process begin wait for 15 ms; report "TEST_TIMEOUT log_diagnostics" severity failure; end process;
 end architecture;
