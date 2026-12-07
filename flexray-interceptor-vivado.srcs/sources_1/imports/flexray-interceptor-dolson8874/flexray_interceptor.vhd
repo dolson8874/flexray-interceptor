@@ -35,6 +35,7 @@ end entity flexray_interceptor;
 architecture syn of flexray_interceptor is
 
   component flexray_rx is
+    generic (ROBUST_SAMPLING : boolean := false);
     port (
       clk   : in std_ulogic; -- Clock 8x higher than can bitrate
       rst   : in std_ulogic;
@@ -176,7 +177,9 @@ begin
 
   -- Same echo guard and input sampling stage as the unmodified DADC path,
   -- independent of override. Never feed logger backpressure into forwarding.
-  rx_original : flexray_rx port map (
+  rx_original : flexray_rx
+    generic map (ROBUST_SAMPLING => true)
+    port map (
     clk => clk, rst => rst, rx => s_original,
     msg => msg_original, ready => ready_original);
   original_valid <= ready_original when work.flexray.original_log_candidate(msg_original.frame_id) else '0';

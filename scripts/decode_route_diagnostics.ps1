@@ -10,6 +10,9 @@ $extensions = [System.Collections.Generic.List[object]]::new()
 $eventPending = @{}
 $eventSchema = @{}
 $contextSchema = @{}
+$bootEpoch = @{}
+$lastReportPeriod = @{}
+$seenRetained = @{}
 $events = [System.Collections.Generic.List[object]]::new()
 $healthMetrics = [System.Collections.Generic.List[object]]::new()
 $invalid = 0
@@ -23,37 +26,53 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
         $identities.Add([pscustomobject]@{time_s=$time;source=[int]$row.source;firmware=('{0}.{1}.{2}' -f $bytes[1],$bytes[2],$bytes[3]);build_id=[BitConverter]::ToUInt32($bytes,4)})
         continue
     }
-    if ($bytes[0] -ge 0x28 -and $bytes[0] -le 0x2E) {
+    if (($bytes[0] -ge 0x28 -and $bytes[0] -le 0x2E) -or $bytes[0] -in @(0x30,0x31)) {
         # Retain each record even if its companion is missing from the capture.
         $entry = [ordered]@{time_s=$time;source=[int]$row.source;page=$bytes[0];
             snapshot_seq=$bytes[1];payload_hex=$row.data_hex.Substring(4);
             fpga_ticks=$null;fpga_ms=$null;event_seq=$null;event_flags=$null;report_period=$null;missed_events=$null}
-        if ($bytes[0] -eq 0x28) {
+        if ($bytes[0] -in @(0x28,0x30)) {
             $entry.fpga_ticks=[BitConverter]::ToUInt32($bytes,2)
             $entry.event_seq=$bytes[6]
             $entry.event_flags=$bytes[7]
             $event = [pscustomobject]@{time_s=$time;source=$entry.source;snapshot_seq=$bytes[1];
                 fpga_ticks=$entry.fpga_ticks;fpga_ms=$null;event_seq=$bytes[6];event_flags=$bytes[7];
-                context_hex=$null;pair_complete=$false;diagnostic_causes=$null;flexray_cycle=$null;
+                context_hex=$null;pair_complete=$false;retained_first=($bytes[0] -eq 0x30);
+                retained_repeat=$false;observed_boot_epoch=[int]$bootEpoch[$entry.source];
+                diagnostic_causes=$null;flexray_cycle=$null;
                 flexray_words=$null;expected_counter=$null;observed_counter=$null;reference_age_ms=$null;
                 hud_ready=$null;hud_watchdog_expired=$null;hud_counter=$null;hud_age_ms=$null;steer_age_ms=$null}
             $events.Add($event)
             $eventPending[$entry.source] = $event
-        } elseif ($bytes[0] -eq 0x29 -and $eventPending.ContainsKey($entry.source)) {
+        } elseif ($bytes[0] -in @(0x29,0x31) -and $eventPending.ContainsKey($entry.source)) {
             $event = $eventPending[$entry.source]
             $elapsed = $time - $event.time_s
-            if ($event.snapshot_seq -eq $bytes[1] -and $elapsed -ge 0 -and $elapsed -lt 1.5) {
+            if ($event.snapshot_seq -eq $bytes[1] -and $event.retained_first -eq ($bytes[0] -eq 0x31) -and
+                $elapsed -ge 0 -and $elapsed -lt 1.5) {
                 $event.context_hex = $entry.payload_hex
                 $event.pair_complete = $true
+                if ($event.retained_first) {
+                    $key = @($event.source,$event.observed_boot_epoch,$event.fpga_ticks,$event.event_seq,
+                        $event.event_flags,$event.context_hex) -join '/'
+                    $event.retained_repeat = $seenRetained.ContainsKey($key)
+                    $seenRetained[$key] = $true
+                }
             }
             $eventPending.Remove($entry.source)
-        } elseif ($bytes[0] -eq 0x2E -and $bytes[7] -le 2 -and $bytes[6] -le 1) {
+        } elseif ($bytes[0] -eq 0x2E -and (($bytes[7] -le 2 -and $bytes[6] -le 1) -or
+                    ($bytes[7] -eq 2 -and $bytes[6] -le 11))) {
             $unit = if ($bytes[7] -eq 0) { 1000 } else { 100 }
             if (!$eventSchema.ContainsKey($entry.source)) { $eventSchema[$entry.source] = $unit }
             elseif ($eventSchema[$entry.source] -ne $unit) { $eventSchema[$entry.source] = 0 }
             if (!$contextSchema.ContainsKey($entry.source)) { $contextSchema[$entry.source] = $bytes[7] }
             elseif ($contextSchema[$entry.source] -ne $bytes[7]) { $contextSchema[$entry.source] = -1 }
-            if ($bytes[6] -eq 0) { $entry.report_period=[BitConverter]::ToUInt32($bytes,2) }
+            if ($bytes[6] -eq 0) {
+                $entry.report_period=[BitConverter]::ToUInt32($bytes,2)
+                if ($lastReportPeriod.ContainsKey($entry.source) -and $entry.report_period -lt $lastReportPeriod[$entry.source]) {
+                    $bootEpoch[$entry.source] = [int]$bootEpoch[$entry.source] + 1
+                }
+                $lastReportPeriod[$entry.source] = $entry.report_period
+            }
             if ($bytes[6] -eq 1) { $entry.missed_events=[BitConverter]::ToUInt32($bytes,2) }
         }
         $extensions.Add([pscustomobject]$entry)
@@ -84,7 +103,8 @@ foreach ($row in @($extensions.ToArray()) + @($events.ToArray())) {
 $causes = @('header_crc','frame_crc','short_frame','counter_mismatch','reference_timeout',
     'sync_acquired','hud_timeout','steering_timeout')
 foreach ($event in $events) {
-    if ($contextSchema[$event.source] -ne 2) { continue }
+    if ($contextSchema[$event.source] -ne 2 -and !$event.retained_first) { continue }
+    if ($event.retained_first -and $EventTickUs -eq 0) { $event.fpga_ms = $event.fpga_ticks / 10.0 }
     $labels = for ($bit=0; $bit -lt $causes.Length; $bit++) {
         if ($event.event_flags -band (1 -shl $bit)) { $causes[$bit] }
     }
@@ -113,7 +133,7 @@ foreach ($event in $events) {
     }
 }
 foreach ($row in $extensions) {
-    if ($contextSchema[$row.source] -ne 2 -or $row.page -lt 0x2A -or $row.page -gt 0x2D) { continue }
+    if ($contextSchema[$row.source] -ne 2 -or $row.page -lt 0x2A -or $row.page -gt 0x2E) { continue }
     $context = [byte[]]::new(6)
     for ($i=0; $i -lt 6; $i++) { $context[$i] = [Convert]::ToByte($row.payload_hex.Substring($i*2,2),16) }
     $metrics = switch ($row.page) {
@@ -123,6 +143,25 @@ foreach ($row in $extensions) {
         0x2C { [ordered]@{hud_crc_rejects=[BitConverter]::ToUInt16($context,0);
             hud_dlc_rejects=[BitConverter]::ToUInt16($context,2);hud_repeated_counter=[BitConverter]::ToUInt16($context,4)} }
         0x2D { [ordered]@{steering_crc_rejects=[BitConverter]::ToUInt16($context,0);steering_dlc_rejects=[BitConverter]::ToUInt16($context,2)} }
+        0x2E {
+            if ($context[5] -ne 2) { break }
+            $low = [BitConverter]::ToUInt16($context,0)
+            $high = [BitConverter]::ToUInt16($context,2)
+            $whole = [BitConverter]::ToUInt32($context,0)
+            switch ($context[4]) {
+                2 { [ordered]@{sync_losses=$low;sync_acquisitions=$high} }
+                3 { [ordered]@{sync_loss_header_crc=$low;sync_loss_frame_crc=$high} }
+                4 { [ordered]@{sync_loss_short_frame=$low;sync_loss_counter_mismatch=$high} }
+                5 { [ordered]@{sync_loss_reference_timeout=$low;first_loss_recovered=($high -band 1);
+                        first_loss_recorded=(($high -shr 1) -band 1)} }
+                6 { [ordered]@{first_recovery_tick=$whole} }
+                7 { [ordered]@{receive_header_crc_failures=$whole} }
+                8 { [ordered]@{receive_frame_crc_failures=$whole} }
+                9 { [ordered]@{receive_aborted_frames=$whole} }
+                10 { [ordered]@{receive_completed_reference_candidates=$whole} }
+                11 { [ordered]@{receive_eligible_references=$whole} }
+            }
+        }
     }
     foreach ($name in $metrics.Keys) {
         $healthMetrics.Add([pscustomobject]@{time_s=$row.time_s;source=$row.source;

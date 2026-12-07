@@ -15,6 +15,8 @@ architecture test of source5_frontend_tb is
   signal byte_value:std_ulogic_vector(7 downto 0);
   signal input_frame,output_frame,bcm_frame:work.flexray.message;
   signal input_valid,output_valid,bcm_valid:std_ulogic;
+  signal tolerant_frame:work.flexray.message;
+  signal tolerant_valid:std_ulogic;
   signal stats:std_ulogic_vector(383 downto 0);
 begin
   clk<=not clk after 6.25 ns;
@@ -27,6 +29,8 @@ begin
     torque=>std_ulogic_vector(to_unsigned(9100,14)),sign=>sign,enable=>enable,
     tx=>bit_tx,override=>overriding,sync_debug=>open);
   original_monitor:entity work.flexray_rx port map(clk=>clk,rst=>rst,rx=>rx1,msg=>input_frame,ready=>input_valid);
+  tolerant_monitor:entity work.flexray_rx generic map (ROBUST_SAMPLING=>true)
+    port map(clk=>clk,rst=>rst,rx=>rx1,msg=>tolerant_frame,ready=>tolerant_valid);
   output_monitor:entity work.flexray_rx port map(clk=>clk,rst=>rst,rx=>tx0,msg=>output_frame,ready=>output_valid);
   bcm_monitor:entity work.flexray_rx port map(clk=>clk,rst=>rst,rx=>rx0,msg=>bcm_frame,ready=>bcm_valid);
   process
@@ -101,6 +105,13 @@ begin
       send_frame(rx1,31,8);wait for 5 us;assert valid='1' severity failure;
       reset;wait for 10 us;assert valid='0' report "Reset retained source5 data" severity failure;
     end loop;
+    echo<=false;reset;
+    send_frame(rx1,31,4,payload_words=>48,bit_time=>101 ns);wait for 5 us;
+    assert tolerant_valid='1' and input_valid='0' and output_valid='0'
+      report "Did not exercise a reference missed by the original sampler" severity failure;
+    check_log(tolerant_frame,x"90");
+    send_frame(rx1,31,8,payload_words=>48,bit_time=>101 ns,bad_crc=>true);wait for 5 us;
+    assert tolerant_valid='0' and valid='0' report "Clock drift masked a bad original CRC" severity failure;
     report "TEST_SUMMARY source5_frontend failures=0";finish;
   end process;
   process begin wait for 30 ms;report "TEST_TIMEOUT source5_frontend" severity failure;end process;

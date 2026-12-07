@@ -89,6 +89,10 @@ architecture syn of flexray_torque_intercept is
   signal diag_prior_sync : std_ulogic;
   signal diag_causes : std_ulogic_vector(4 downto 0);
   signal diag_context : std_ulogic_vector(47 downto 0);
+  type rx_counts_t is array (0 to 4) of unsigned(31 downto 0);
+  signal rx_counts : rx_counts_t;
+  signal rx_count_bank : natural range 0 to 4 := 0;
+  signal previous_decode_state : state_type := IDLE;
   
   constant TEST_LCA : boolean := false;
   -- D00:9   :0x7   
@@ -114,7 +118,42 @@ begin
     when diag_prior_sync = '1' and in_sync = '0' else
     x"20" when diag_prior_sync = '0' and in_sync = '1' else
     (others => '0');
-  diag_event_context <= diag_context;
+  diag_event_context <= diag_context when diag_prior_sync /= in_sync else
+    x"00" & std_ulogic_vector(to_unsigned(rx_count_bank, 8)) &
+    std_ulogic_vector(rx_counts(rx_count_bank));
+
+  -- The idle diagnostic bus rotates persistent counters without competing with events.
+  observe_receive : process(clk, rst)
+  begin
+    if rst = '1' then
+      rx_counts <= (others => (others => '0'));
+      rx_count_bank <= 0;
+      previous_decode_state <= IDLE;
+    elsif rising_edge(clk) then
+      rx_count_bank <= (rx_count_bank+1) mod 5;
+      previous_decode_state <= state;
+      if frame_checked = '1' then
+        if decode_msg.header_crc /= computed_hdr_crc and rx_counts(0) /= x"FFFFFFFF" then
+          rx_counts(0) <= rx_counts(0)+1;
+        end if;
+        if decode_msg.crc /= computed_crc and rx_counts(1) /= x"FFFFFFFF" then
+          rx_counts(1) <= rx_counts(1)+1;
+        end if;
+        if decode_msg.frame_id = b"00000011111" then
+          if rx_counts(3) /= x"FFFFFFFF" then rx_counts(3) <= rx_counts(3)+1; end if;
+          if frame_valid = '1' and unsigned(decode_msg.payload_length) >= 13 and
+             decode_msg.cycle_count(1 downto 0) = "00" and decode_msg.data(25) = x"60" and
+             rx_counts(4) /= x"FFFFFFFF" then
+            rx_counts(4) <= rx_counts(4)+1;
+          end if;
+        end if;
+      end if;
+      if state = IDLE and previous_decode_state >= TSS and previous_decode_state <= CRC and
+         rx_counts(2) /= x"FFFFFFFF" then
+        rx_counts(2) <= rx_counts(2)+1;
+      end if;
+    end if;
+  end process;
   
   sync_joystic : process (clk, rst)
   begin

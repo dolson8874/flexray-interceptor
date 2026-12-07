@@ -37,4 +37,9 @@ try {
     & (Join-Path $VivadoBin 'xsim.bat') diagnostic_observers -runall -log observers.log
     $observerLog = Get-Content observers.log -Raw
     if ($LASTEXITCODE -ne 0 -or $observerLog -notmatch 'TEST_SUMMARY diagnostic_observers failures=0' -or $observerLog -match '(?m)^(Error|Failure|Fatal):') { throw 'Diagnostic observer test failed' }
+    & (Join-Path $VivadoBin 'xelab.bat') --rangecheck work.diagnostic_retention_tb work.glbl -L xpm -s diagnostic_retention
+    if ($LASTEXITCODE -ne 0) { throw 'Diagnostic retention elaboration failed' }
+    & (Join-Path $VivadoBin 'xsim.bat') diagnostic_retention -runall -log retention.log
+    $retentionLog = Get-Content retention.log -Raw
+    if ($LASTEXITCODE -ne 0 -or $retentionLog -notmatch 'TEST_SUMMARY diagnostic_retention failures=0' -or $retentionLog -match '(?m)^(Error|Failure|Fatal):') { throw 'Diagnostic retention test failed' }
 } finally { Pop-Location }

@@ -11,7 +11,8 @@ package flexray_reference is
     constant payload_words : natural range 0 to 127 := 13;
     constant nfi : std_ulogic := '0';
     constant hud_bytes : std_ulogic_vector(31 downto 0) := x"28000000";
-    constant bad_header_crc : boolean := false);
+    constant bad_header_crc : boolean := false;
+    constant bit_time : time := 100 ns);
 end package;
 package body flexray_reference is
   procedure send_frame(signal wire_rx : out std_ulogic;
@@ -23,13 +24,14 @@ package body flexray_reference is
     constant payload_words : natural range 0 to 127 := 13;
     constant nfi : std_ulogic := '0';
     constant hud_bytes : std_ulogic_vector(31 downto 0) := x"28000000";
-    constant bad_header_crc : boolean := false) is
+    constant bad_header_crc : boolean := false;
+    constant bit_time : time := 100 ns) is
     variable header : std_ulogic_vector(39 downto 0);
     variable hc : std_ulogic_vector(10 downto 0) := std_ulogic_vector(to_unsigned(26, 11));
     variable crc : std_ulogic_vector(23 downto 0) := x"FEDCBA";
     variable payload : work.flexray.data_t := (others => (others => '0'));
     procedure bit_out(b : std_ulogic) is
-    begin wire_rx <= b; wait for 100 ns; end procedure;
+    begin wire_rx <= b; wait for bit_time; end procedure;
     procedure byte_out(b : std_ulogic_vector(7 downto 0)) is
     begin
       bit_out('1'); bit_out('0');

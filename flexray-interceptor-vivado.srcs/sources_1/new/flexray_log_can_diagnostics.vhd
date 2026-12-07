@@ -44,7 +44,7 @@ architecture rtl of flexray_log_can_diagnostics is
   constant FW_MAJOR : natural range 0 to 255 := 1;
   constant FW_MINOR : natural range 0 to 255 := 1;
   constant FW_PATCH : natural range 0 to 255 := 0;
-  constant BUILD_ID : std_ulogic_vector(31 downto 0) := x"00000004";
+  constant BUILD_ID : std_ulogic_vector(31 downto 0) := x"00000005";
   constant BASE_BUILD_ID : std_ulogic_vector(31 downto 0) := x"00000003";
   signal snapshot : std_ulogic_vector(383 downto 0) := (others => '0');
   signal sequence_number : unsigned(7 downto 0) := (others => '1');
@@ -52,7 +52,16 @@ architecture rtl of flexray_log_can_diagnostics is
   signal page : natural range 0 to 10 := 0;
   type page_pair is array (0 to 1) of std_ulogic_vector(47 downto 0);
   signal extra_payload : page_pair;
-  signal extra_event : boolean := false;
+  signal extra_event, extra_first : boolean := false;
+  signal first_loss : page_pair;
+  signal first_valid, recovered : boolean := false;
+  signal first_recovery_tick : unsigned(31 downto 0);
+  signal first_repeat : natural range 0 to 7 := 0;
+  type count16_array is array (0 to 6) of unsigned(15 downto 0);
+  signal sync_counts : count16_array;
+  type count32_array is array (0 to 4) of std_ulogic_vector(31 downto 0);
+  signal rx_counts : count32_array;
+  signal health_slot : natural range 0 to 7 := 0;
   signal health_bank, sampled_bank : natural range 0 to 2 := 0;
   type event_queue is array (0 to EVENT_QUEUE_DEPTH-1) of page_pair;
   signal event_records : event_queue;
@@ -67,6 +76,16 @@ architecture rtl of flexray_log_can_diagnostics is
   signal observed_event : std_ulogic_vector(55 downto 0);
   signal observed_health : std_ulogic_vector(191 downto 0);
   signal tx_full, tx_stale : std_ulogic_vector(31 downto 0);
+
+  function metric(kind : natural; value : std_ulogic_vector(31 downto 0)) return std_ulogic_vector is
+  begin
+    return x"02" & std_ulogic_vector(to_unsigned(kind, 8)) & value;
+  end function;
+
+  function packed_counts(high_count, low_count : unsigned(15 downto 0)) return std_ulogic_vector is
+  begin
+    return std_ulogic_vector(high_count) & std_ulogic_vector(low_count);
+  end function;
 
   function saturate_16(value : std_ulogic_vector(31 downto 0)) return std_ulogic_vector is
   begin
@@ -148,7 +167,9 @@ begin
   end generate;
   process(src_clk, rst)
     variable value : std_ulogic_vector(47 downto 0);
-    variable dequeue, enqueue : boolean;
+    variable dequeue, enqueue, report_first, retain_first, report_input : boolean;
+    variable recovery_flags : std_ulogic_vector(15 downto 0);
+    variable rx_bank : natural range 0 to 255;
   begin
     if rst = '1' then
       timer <= 0; page <= 0; active <= '0'; frame_valid <= '0';
@@ -158,12 +179,46 @@ begin
       ticks <= (others => '0'); tick_divider <= 0; periods <= (others => '0');
       health_timer <= 0;
       missed <= (others => '0'); event_seq <= (others => '0');
-      health_bank <= 0; sampled_bank <= 0; extra_event <= false;
+      health_bank <= 0; sampled_bank <= 0; extra_event <= false; extra_first <= false;
+      first_loss <= (others => (others => '0'));
+      first_valid <= false; recovered <= false;
+      first_recovery_tick <= (others => '0');
+      first_repeat <= 0; health_slot <= 0;
+      sync_counts <= (others => (others => '0'));
+      rx_counts <= (others => (others => '0'));
     elsif rising_edge(src_clk) then
       frame_valid <= '0';
       if ENABLED then
         dequeue := false;
         enqueue := false;
+        retain_first := EXTENDED_DIAGNOSTICS and OBSERVATION_INPUTS and
+          not first_valid and event_flags(4 downto 0) /= "00000";
+        report_input := observed_event(55 downto 48) /= x"00";
+        if EXTENDED_DIAGNOSTICS and OBSERVATION_INPUTS then
+          if event_flags(4 downto 0) /= "00000" then
+            for i in 0 to 4 loop
+              if event_flags(i) = '1' and sync_counts(i) /= x"FFFF" then
+                sync_counts(i) <= sync_counts(i)+1;
+              end if;
+            end loop;
+            if sync_counts(5) /= x"FFFF" then sync_counts(5) <= sync_counts(5)+1; end if;
+          end if;
+          if event_flags(5) = '1' then
+            if sync_counts(6) /= x"FFFF" then sync_counts(6) <= sync_counts(6)+1; end if;
+            if first_valid and not recovered then
+              recovered <= true;
+              first_recovery_tick <= ticks;
+            end if;
+          end if;
+          if event_flags = x"00" then
+            rx_bank := to_integer(unsigned(event_context(39 downto 32)));
+            if event_context(47 downto 40) = x"00" and rx_bank <= 4 then
+              rx_counts(rx_bank) <= event_context(31 downto 0);
+            end if;
+          end if;
+          -- First loss has a dedicated record. Acquire events are counted before the queue.
+          report_input := report_input and not retain_first and event_flags(5) = '0';
+        end if;
         if EXTENDED_DIAGNOSTICS then
           if tick_divider = CLOCKS_PER_EVENT_TICK-1 then
             ticks <= ticks+1; tick_divider <= 0;
@@ -176,9 +231,50 @@ begin
             periods <= periods+1;
             if health_timer = HEALTH_INTERVAL-1 then health_timer <= 0;
             else health_timer <= health_timer+1; end if;
-            dequeue := queued /= 0 and health_timer /= HEALTH_INTERVAL-1;
+            report_first := OBSERVATION_INPUTS and first_valid and first_repeat = 0 and
+              health_timer /= HEALTH_INTERVAL-1;
+            if report_first then first_repeat <= 7;
+            elsif first_repeat /= 0 then first_repeat <= first_repeat-1; end if;
+            dequeue := queued /= 0 and health_timer /= HEALTH_INTERVAL-1 and not report_first;
             extra_event <= dequeue;
-            if dequeue then
+            extra_first <= report_first;
+            if report_first then
+              extra_payload <= first_loss;
+            elsif OBSERVATION_INPUTS and health_timer = HEALTH_INTERVAL-1 then
+              sampled_bank <= 2;
+              case health_slot is
+                when 0 =>
+                  extra_payload(0) <= metric(0, std_ulogic_vector(periods+1));
+                  extra_payload(1) <= metric(1, std_ulogic_vector(missed));
+                when 1 =>
+                  extra_payload(0) <= metric(2, packed_counts(sync_counts(6), sync_counts(5)));
+                  extra_payload(1) <= metric(3, packed_counts(sync_counts(1), sync_counts(0)));
+                when 2 =>
+                  extra_payload(0) <= metric(4, packed_counts(sync_counts(3), sync_counts(2)));
+                  recovery_flags := (others => '0');
+                  if recovered then recovery_flags(0) := '1'; end if;
+                  if first_valid then recovery_flags(1) := '1'; end if;
+                  extra_payload(1) <= metric(5, recovery_flags & std_ulogic_vector(sync_counts(4)));
+                when 3 =>
+                  extra_payload(0) <= metric(6, std_ulogic_vector(first_recovery_tick));
+                  extra_payload(1) <= metric(7, rx_counts(0));
+                when 4 =>
+                  extra_payload(0) <= metric(8, rx_counts(1));
+                  extra_payload(1) <= metric(9, rx_counts(2));
+                when 5 =>
+                  extra_payload(0) <= metric(10, rx_counts(3));
+                  extra_payload(1) <= metric(11, rx_counts(4));
+                when 6 =>
+                  sampled_bank <= 0;
+                  extra_payload(0) <= observed_health(47 downto 0);
+                  extra_payload(1) <= observed_health(95 downto 48);
+                when 7 =>
+                  sampled_bank <= 1;
+                  extra_payload(0) <= observed_health(143 downto 96);
+                  extra_payload(1) <= observed_health(191 downto 144);
+              end case;
+              health_slot <= (health_slot+1) mod 8;
+            elsif dequeue then
               extra_payload <= event_records(head);
               head <= (head+1) mod EVENT_QUEUE_DEPTH;
             elsif health_timer = HEALTH_INTERVAL-1 or health_bank = 2 then
@@ -203,6 +299,12 @@ begin
         else timer <= timer+1; end if;
         if EXTENDED_DIAGNOSTICS and observed_event(55 downto 48) /= x"00" then
           event_seq <= event_seq+1;
+        end if;
+        if retain_first then
+          first_loss(0) <= event_flags & std_ulogic_vector(event_seq) & std_ulogic_vector(ticks);
+          first_loss(1) <= event_context;
+          first_valid <= true;
+        elsif EXTENDED_DIAGNOSTICS and report_input then
           if queued < EVENT_QUEUE_DEPTH or dequeue then
             event_records(tail)(0) <= observed_event(55 downto 48) & std_ulogic_vector(event_seq) & std_ulogic_vector(ticks);
             event_records(tail)(1) <= observed_event(47 downto 0);
@@ -228,7 +330,9 @@ begin
               end if;
             end loop;
           elsif page >= 9 then
-            if extra_event then
+            if extra_first then
+              frame.data(0) <= std_logic_vector(to_unsigned(16#30#+page-9, 8));
+            elsif extra_event then
               frame.data(0) <= std_logic_vector(to_unsigned(16#28#+page-9, 8));
             elsif sampled_bank = 2 then
               frame.data(0) <= x"2E";

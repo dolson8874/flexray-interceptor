@@ -4,6 +4,7 @@ use ieee.numeric_std.all;
 use work.flexray;
 
 entity flexray_rx is
+  generic (ROBUST_SAMPLING : boolean := false);
   port (
     clk   : in  std_ulogic;
     rst   : in  std_ulogic;
@@ -22,6 +23,7 @@ architecture rtl of flexray_rx is
 
   signal tick_counter     : integer range 0 to 7 := 0;
   signal rx_prev          : std_ulogic := '1';
+  signal rx_prev2, rx_prev3 : std_ulogic := '1';
 
   signal bit_counter      : integer range 0 to 9 := 0; -- BSS/byte phase, modulo 10
   signal data_bit_index   : integer range 0 to 2047 := 0;  -- valid bits only
@@ -43,16 +45,23 @@ begin
 	  result_cmp := false;
       tick_counter <= 0;
       rx_prev <= '1';
+      rx_prev2 <= '1'; rx_prev3 <= '1';
 	  
     elsif rising_edge(clk) then
       rx_prev <= rx;
+      rx_prev2 <= rx_prev; rx_prev3 <= rx_prev2;
 
       result_cmp := (tick_counter = 7) or                              -- Update tick counter
 	                (rx = '0' and rx_prev = '1' and state = IDLE) or   -- Sync on first falling edge TSS
 	                (rx = '1' and rx_prev = '0' and state = TSS);      -- Sync on Frame Start Sequence
 					
 	  
-      if  result_cmp = true then
+      -- Confirm the BSS falling edge across two samples near the expected boundary.
+      if ROBUST_SAMPLING and state > FSS and state <= CRC and bit_counter = 1 and
+         rx = '0' and rx_prev = '0' and rx_prev2 = '1' and rx_prev3 = '1' and
+         (tick_counter >= 6 or tick_counter <= 2) then
+        tick_counter <= 1;
+      elsif result_cmp then
         tick_counter <= 0;
       else
         tick_counter <= tick_counter + 1;
@@ -88,11 +97,15 @@ begin
       computed_hdr_crc <= b"00000011010";
 
     elsif rising_edge(clk) then
-      if tick_counter = 2 then
+      if (ROBUST_SAMPLING and tick_counter = 3) or (not ROBUST_SAMPLING and tick_counter = 2) then
 	  
 	    var_state := state;
         
-        rx_sample := rx;
+        if ROBUST_SAMPLING then
+          rx_sample := (rx and rx_prev) or (rx and rx_prev2) or (rx_prev and rx_prev2);
+        else
+          rx_sample := rx;
+        end if;
 		
 	    -- Signal is idle, increase idle counter
         if rx_sample = '1' and idle_counter < 20 then
