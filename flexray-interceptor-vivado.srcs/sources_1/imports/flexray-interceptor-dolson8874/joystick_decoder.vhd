@@ -26,7 +26,9 @@ entity joystick_decoder is
     telemetry_data : in std_ulogic_vector(78 downto 0) := (others => '0');
     telemetry_ready : out std_ulogic := '0';
     hud_src_clk : in std_ulogic := '0';
-    cruise_hud_sample : in std_ulogic_vector(17 downto 0) := (others => '0'));
+    cruise_hud_sample : in std_ulogic_vector(17 downto 0) := (others => '0');
+    diag_event : out std_ulogic_vector(55 downto 0);
+    diag_rx_counts : out std_ulogic_vector(79 downto 0));
 end joystick_decoder;
 
 architecture syn of joystick_decoder is
@@ -76,6 +78,9 @@ architecture syn of joystick_decoder is
   signal ms_delay_done   : std_ulogic;
   
   signal enable_alive       : std_ulogic := '0';  
+  signal diag_accept_hud, diag_accept_steer : std_ulogic;
+  signal diag_hud_counter : std_ulogic_vector(7 downto 0);
+  signal diag_reject : std_ulogic_vector(4 downto 0);
   signal enable_wd_counter  : integer range 0 to 1000 := 0; 
   constant ENABLE_WD_LIMIT  : integer := 10;  -- 10 * 10ms = 60ms  
   constant ENABLE_RELAY_CTRL : boolean := false;
@@ -265,8 +270,11 @@ begin
       crc_data     := (others => '0');
       enable_alive <= '0';
       enable_wd_counter <= 0;
+      diag_accept_hud <= '0'; diag_accept_steer <= '0';
+      diag_hud_counter <= (others => '0'); diag_reject <= (others => '0');
       
     elsif rising_edge(clk) then
+      diag_accept_hud <= '0'; diag_accept_steer <= '0'; diag_reject <= (others => '0');
       
       -- Recv message on ready
       if ready = '1' then
@@ -287,7 +295,10 @@ begin
               torque <= msg.dat(37 downto 24);
               enable <= msg.dat(39);
               enable_alive <= '1'; 
+              diag_accept_steer <= '1';
             else
+              if unsigned(msg.len) /= 8 then diag_reject(4) <= '1';
+              else diag_reject(3) <= '1'; end if;
               enable <= '0';
             end if;
 
@@ -305,6 +316,8 @@ begin
               sign   <= relay_ctrl & msg.dat(15 downto 8);
 
             else
+              if unsigned(msg.len) /= 8 then diag_reject(1) <= '1';
+              else diag_reject(0) <= '1'; end if;
               enable <= '0';
             end if;
 
@@ -315,6 +328,10 @@ begin
               if prev_counter /= msg.dat(55 downto 48) then
                 can_received <= '1';
                 prev_counter := msg.dat(55 downto 48);
+                diag_accept_hud <= '1';
+                diag_hud_counter <= msg.dat(55 downto 48);
+              else
+                diag_reject(2) <= '1';
               end if;
             end if;
           end if;
@@ -350,6 +367,53 @@ begin
        
       sign(8) <= relay_ctrl;
       
+    end if;
+  end process;
+
+  -- Receiver observations are exported only to diagnostics.
+  diag_rx : process (clk, rst)
+    type counts_t is array (0 to 4) of unsigned(15 downto 0);
+    variable counts : counts_t;
+    variable hud_age, steer_age : unsigned(15 downto 0);
+    variable hud_counter : std_ulogic_vector(7 downto 0);
+    variable prior_relay, steer_expired : std_ulogic;
+    variable causes : std_ulogic_vector(7 downto 0);
+  begin
+    if rst = '1' then
+      counts := (others => (others => '0'));
+      hud_age := x"FFFF"; steer_age := x"FFFF";
+      hud_counter := (others => '0');
+      prior_relay := '1'; steer_expired := '0';
+      diag_event <= (others => '0'); diag_rx_counts <= (others => '0');
+    elsif rising_edge(clk) then
+      causes := (others => '0');
+      if prior_relay = '0' and relay_ctrl = '1' then causes(6) := '1'; end if;
+      prior_relay := relay_ctrl;
+      if counter_10ms_en = '1' then
+        if enable_wd_counter = ENABLE_WD_LIMIT then
+          if steer_expired = '0' and steer_age /= x"FFFF" then causes(7) := '1'; end if;
+          steer_expired := '1';
+        else
+          steer_expired := '0';
+        end if;
+      end if;
+      if causes /= x"00" then
+        diag_event <= causes & "00000" & relay_ctrl & "00" &
+          std_ulogic_vector(steer_age) & std_ulogic_vector(hud_age) & hud_counter;
+      else
+        diag_event <= (others => '0');
+      end if;
+
+      if diag_accept_hud = '1' then
+        hud_age := (others => '0');
+        hud_counter := diag_hud_counter;
+      elsif counter_10ms_en = '1' and hud_age < x"FFFE" then hud_age := hud_age+1; end if;
+      if diag_accept_steer = '1' then steer_age := (others => '0');
+      elsif counter_10ms_en = '1' and steer_age < x"FFFE" then steer_age := steer_age+1; end if;
+      for i in counts'range loop
+        if diag_reject(i) = '1' and counts(i) /= x"FFFF" then counts(i) := counts(i)+1; end if;
+        diag_rx_counts(i*16+15 downto i*16) <= std_ulogic_vector(counts(i));
+      end loop;
     end if;
   end process;
   

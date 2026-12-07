@@ -10,7 +10,8 @@ package flexray_reference is
     constant corrupt_payload_bit : integer range -1 to 207 := -1;
     constant payload_words : natural range 0 to 127 := 13;
     constant nfi : std_ulogic := '0';
-    constant hud_bytes : std_ulogic_vector(31 downto 0) := x"28000000");
+    constant hud_bytes : std_ulogic_vector(31 downto 0) := x"28000000";
+    constant bad_header_crc : boolean := false);
 end package;
 package body flexray_reference is
   procedure send_frame(signal wire_rx : out std_ulogic;
@@ -21,7 +22,8 @@ package body flexray_reference is
     constant corrupt_payload_bit : integer range -1 to 207 := -1;
     constant payload_words : natural range 0 to 127 := 13;
     constant nfi : std_ulogic := '0';
-    constant hud_bytes : std_ulogic_vector(31 downto 0) := x"28000000") is
+    constant hud_bytes : std_ulogic_vector(31 downto 0) := x"28000000";
+    constant bad_header_crc : boolean := false) is
     variable header : std_ulogic_vector(39 downto 0);
     variable hc : std_ulogic_vector(10 downto 0) := std_ulogic_vector(to_unsigned(26, 11));
     variable crc : std_ulogic_vector(23 downto 0) := x"FEDCBA";
@@ -54,6 +56,7 @@ package body flexray_reference is
       else hc := hc(9 downto 0) & '0'; end if;
     end loop;
     header(16 downto 6) := hc;
+    if bad_header_crc then header(6) := not header(6); end if;
     for j in 39 downto 0 loop crc_in(header(j)); end loop;
     for j in 0 to payload_words*2-1 loop for k in 7 downto 0 loop crc_in(payload(j)(k)); end loop; end loop;
     if bad_crc then crc(crc_error_bit) := not crc(crc_error_bit); end if;

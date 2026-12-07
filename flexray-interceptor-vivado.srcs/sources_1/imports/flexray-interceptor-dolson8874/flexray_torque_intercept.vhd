@@ -14,7 +14,9 @@ entity flexray_torque_intercept is
 
     tx         : out std_ulogic;
     override   : out std_ulogic;
-    sync_debug : out std_ulogic);
+    sync_debug : out std_ulogic;
+    diag_event_flags : out std_ulogic_vector(7 downto 0);
+    diag_event_context : out std_ulogic_vector(47 downto 0));
 end entity flexray_torque_intercept;
 
 architecture syn of flexray_torque_intercept is
@@ -84,6 +86,9 @@ architecture syn of flexray_torque_intercept is
   signal in_sync           : std_ulogic;
   signal lkas_diff_counter : integer range -15 to 15;
   signal asl_gray_icon     : std_ulogic;
+  signal diag_prior_sync : std_ulogic;
+  signal diag_causes : std_ulogic_vector(4 downto 0);
+  signal diag_context : std_ulogic_vector(47 downto 0);
   
   constant TEST_LCA : boolean := false;
   -- D00:9   :0x7   
@@ -102,6 +107,14 @@ architecture syn of flexray_torque_intercept is
 begin
 
   sync_debug <= not (asl_gray_icon and in_sync);
+
+  -- Qualify the observed transition after all assignments for that edge.
+  -- A timeout and a new valid reference can occur on the same edge.
+  diag_event_flags <= "000" & diag_causes
+    when diag_prior_sync = '1' and in_sync = '0' else
+    x"20" when diag_prior_sync = '0' and in_sync = '1' else
+    (others => '0');
+  diag_event_context <= diag_context;
   
   sync_joystic : process (clk, rst)
   begin
@@ -931,21 +944,39 @@ begin
     variable cache_age : natural range 0 to SYNC_TIMEOUT_CYCLES := 0;
     variable phase : natural range 0 to 3;
     variable expected_counter : natural range 0 to 15;
+    variable diag_sample : std_ulogic_vector(47 downto 0);
+    variable diag_reason : std_ulogic_vector(4 downto 0);
   begin
     if rst = '1' then
       age := 0; cache_age := 0;
       in_sync <= '0'; lkas_diff_counter <= 0; cache_1_valid <= '0';
+      diag_prior_sync <= '0'; diag_causes <= (others => '0'); diag_context <= (others => '0');
       lkas_1F0_prev <= (others => (others => '0'));
       lkas_1F1_prev <= (others => (others => '0'));
     elsif rising_edge(clk) then
       if age < SYNC_TIMEOUT_CYCLES then age := age + 1; end if;
+      diag_prior_sync <= in_sync;
+      diag_reason := (others => '0');
+      diag_sample := (others => '0');
+      if age >= 16#FFFFFF# then
+        diag_sample(47 downto 24) := x"FFFFFF";
+      else
+        diag_sample(47 downto 24) := std_ulogic_vector(to_unsigned(age, 24));
+      end if;
+      diag_sample(15) := sign_sync2(7);
       if cache_age < SYNC_TIMEOUT_CYCLES then cache_age := cache_age + 1; end if;
       if cache_age = SYNC_TIMEOUT_CYCLES then cache_1_valid <= '0'; end if;
       if age = SYNC_TIMEOUT_CYCLES then
+        diag_reason(4) := '1';
         in_sync <= '0'; cache_1_valid <= '0';
       end if;
       if frame_checked = '1' and decode_msg.frame_id = b"00000011111" then
+        diag_sample(6 downto 0) := '1' & decode_msg.cycle_count;
+        diag_sample(14 downto 8) := decode_msg.payload_length;
         if frame_valid = '0' or unsigned(decode_msg.payload_length) < 13 then
+          if decode_msg.header_crc /= computed_hdr_crc then diag_reason(0) := '1'; end if;
+          if decode_msg.crc /= computed_crc then diag_reason(1) := '1'; end if;
+          if unsigned(decode_msg.payload_length) < 13 then diag_reason(2) := '1'; end if;
           in_sync <= '0'; cache_1_valid <= '0';
         elsif decode_msg.data(25) = x"60" then
           phase := to_integer(unsigned(decode_msg.cycle_count(1 downto 0)));
@@ -961,6 +992,10 @@ begin
               elsif in_sync = '1' then
                 expected_counter := (to_integer(unsigned(decode_msg.cycle_count(5 downto 2))) - lkas_diff_counter) mod 16;
                 if to_integer(unsigned(decode_msg.data(1)(3 downto 0))) /= expected_counter then
+                  diag_reason(3) := '1';
+                  diag_sample(7) := '1';
+                  diag_sample(23 downto 16) := std_ulogic_vector(to_unsigned(expected_counter, 4)) &
+                    std_ulogic_vector(decode_msg.data(1)(3 downto 0));
                   in_sync <= '0'; cache_1_valid <= '0';
                 end if;
               end if;
@@ -976,6 +1011,10 @@ begin
             when others => null;
           end case;
         end if;
+      end if;
+      if diag_reason /= "00000" or in_sync = '0' then
+        diag_causes <= diag_reason;
+        diag_context <= diag_sample;
       end if;
     end if;
   end process;

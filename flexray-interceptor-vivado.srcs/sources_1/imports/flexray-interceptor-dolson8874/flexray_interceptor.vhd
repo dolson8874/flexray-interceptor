@@ -26,7 +26,8 @@ entity flexray_interceptor is
     ready    : out std_ulogic;
     log_stats : out std_ulogic_vector(383 downto 0);
     spi_byte_done : in std_ulogic := '0';
-    cruise_hud_sample : out std_ulogic_vector(17 downto 0)
+    cruise_hud_sample : out std_ulogic_vector(17 downto 0);
+    diag_original_stats : out std_ulogic_vector(47 downto 0)
   );
 end entity flexray_interceptor;
 
@@ -127,6 +128,7 @@ begin
 
   -- Twelve little-endian 32-bit diagnostic page values, sampled by the CAN
   -- diagnostics module in this same clock domain. Queue peaks share page 4.
+  diag_original_stats <= log_original_high_water(15 downto 0) & log_original_dropped;
   log_stats <= std_ulogic_vector(log_spi_clocked_bytes) &
     std_ulogic_vector(log_spi_bytes) & log_bcm_bytes & log_dadc_bytes &
     std_ulogic_vector(log_fifo_full_events) &

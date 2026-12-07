@@ -25,4 +25,16 @@ try {
     & (Join-Path $VivadoBin 'xsim.bat') log_diagnostics_extended -runall -log extended.log
     $extendedLog = Get-Content extended.log -Raw
     if ($LASTEXITCODE -ne 0 -or $extendedLog -notmatch 'TEST_SUMMARY log_diagnostics failures=0' -or $extendedLog -match '(?m)^(Error|Failure|Fatal):') { throw 'Extended diagnostics test failed' }
+    $observerSources = @(
+        (Join-Path $sourcePath 'flexray_torque_intercept.vhd'),
+        (Join-Path $PSScriptRoot 'flexray_reference_pkg.vhd'),
+        (Join-Path $PSScriptRoot 'diagnostic_observers_tb.vhd')
+    )
+    & (Join-Path $VivadoBin 'xvhdl.bat') --2008 @observerSources
+    if ($LASTEXITCODE -ne 0) { throw 'Diagnostic observer compile failed' }
+    & (Join-Path $VivadoBin 'xelab.bat') --rangecheck work.diagnostic_observers_tb work.glbl -L xpm -s diagnostic_observers
+    if ($LASTEXITCODE -ne 0) { throw 'Diagnostic observer elaboration failed' }
+    & (Join-Path $VivadoBin 'xsim.bat') diagnostic_observers -runall -log observers.log
+    $observerLog = Get-Content observers.log -Raw
+    if ($LASTEXITCODE -ne 0 -or $observerLog -notmatch 'TEST_SUMMARY diagnostic_observers failures=0' -or $observerLog -match '(?m)^(Error|Failure|Fatal):') { throw 'Diagnostic observer test failed' }
 } finally { Pop-Location }

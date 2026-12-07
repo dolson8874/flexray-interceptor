@@ -12,13 +12,23 @@
         "CAN_ID": [ { "value": "506", "value_src": "user", "resolve_type": "user", "format": "long", "usage": "all" } ],
         "PERIOD_CYCLES": [ { "value": "80000000", "resolve_type": "user", "format": "long", "usage": "all" } ],
         "MAX_AGE_CYCLES": [ { "value": "80000000", "resolve_type": "user", "format": "long", "usage": "all" } ],
+        "EXTENDED_DIAGNOSTICS": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "OBSERVATION_INPUTS": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "CLOCKS_PER_EVENT_TICK": [ { "value": "8000", "resolve_type": "user", "format": "long", "usage": "all" } ],
+        "EVENT_QUEUE_DEPTH": [ { "value": "8", "resolve_type": "user", "format": "long", "usage": "all" } ],
+        "HEALTH_INTERVAL": [ { "value": "4", "resolve_type": "user", "format": "long", "usage": "all" } ],
         "Component_Name": [ { "value": "bendbeam_flexray_log_can_diagnostics_0_0", "resolve_type": "user", "usage": "all" } ]
       },
       "model_parameters": {
         "ENABLED": [ { "value": "true", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
         "CAN_ID": [ { "value": "506", "resolve_type": "generated", "format": "long", "usage": "all" } ],
         "PERIOD_CYCLES": [ { "value": "80000000", "resolve_type": "generated", "format": "long", "usage": "all" } ],
-        "MAX_AGE_CYCLES": [ { "value": "80000000", "resolve_type": "generated", "format": "long", "usage": "all" } ]
+        "MAX_AGE_CYCLES": [ { "value": "80000000", "resolve_type": "generated", "format": "long", "usage": "all" } ],
+        "EXTENDED_DIAGNOSTICS": [ { "value": "true", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
+        "OBSERVATION_INPUTS": [ { "value": "true", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
+        "CLOCKS_PER_EVENT_TICK": [ { "value": "8000", "resolve_type": "generated", "format": "long", "usage": "all" } ],
+        "EVENT_QUEUE_DEPTH": [ { "value": "8", "resolve_type": "generated", "format": "long", "usage": "all" } ],
+        "HEALTH_INTERVAL": [ { "value": "4", "resolve_type": "generated", "format": "long", "usage": "all" } ]
       },
       "project_parameters": {
         "ARCHITECTURE": [ { "value": "spartan7" } ],
@@ -54,7 +64,13 @@
         "m_ready": [ { "direction": "in" } ],
         "m_data": [ { "direction": "out", "size_left": "78", "size_right": "0" } ],
         "dropped_full": [ { "direction": "out", "size_left": "31", "size_right": "0" } ],
-        "dropped_stale": [ { "direction": "out", "size_left": "31", "size_right": "0" } ]
+        "dropped_stale": [ { "direction": "out", "size_left": "31", "size_right": "0" } ],
+        "event_flags": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0" } ],
+        "event_context": [ { "direction": "in", "size_left": "47", "size_right": "0", "driver_value": "0" } ],
+        "health_pages": [ { "direction": "in", "size_left": "191", "size_right": "0", "driver_value": "0" } ],
+        "can_event": [ { "direction": "in", "size_left": "55", "size_right": "0", "driver_value": "0" } ],
+        "can_rx_counts": [ { "direction": "in", "size_left": "79", "size_right": "0", "driver_value": "0" } ],
+        "original_stats": [ { "direction": "in", "size_left": "47", "size_right": "0", "driver_value": "0" } ]
       },
       "interfaces": {
         "rst": {

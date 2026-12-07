@@ -1,6 +1,8 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+library xpm;
+use xpm.vcomponents.all;
 
 -- Eight version-2 CAN pages carry a coherent 48-byte statistics snapshot.
 -- Every page carries six bytes of the snapshot. No SPI format change.
@@ -14,9 +16,10 @@ entity flexray_log_can_diagnostics is
     PERIOD_CYCLES : positive := 80000000;
     MAX_AGE_CYCLES : positive := 80000000;
     EXTENDED_DIAGNOSTICS : boolean := false;
+    OBSERVATION_INPUTS : boolean := false;
     CLOCKS_PER_EVENT_TICK : positive := 8000; -- 100 us at 80 MHz
     EVENT_QUEUE_DEPTH : positive := 8;
-    HEALTH_INTERVAL : positive range 2 to integer'high := 4
+    HEALTH_INTERVAL : positive := 4
   );
   port (
     src_clk, dst_clk, rst : in std_ulogic;
@@ -28,7 +31,10 @@ entity flexray_log_can_diagnostics is
     -- Inputs are sampled in src_clk. Each nonzero bitmap is one record.
     event_flags : in std_ulogic_vector(7 downto 0) := (others => '0');
     event_context : in std_ulogic_vector(47 downto 0) := (others => '0');
-    health_pages : in std_ulogic_vector(191 downto 0) := (others => '0')
+    health_pages : in std_ulogic_vector(191 downto 0) := (others => '0');
+    can_event : in std_ulogic_vector(55 downto 0) := (others => '0');
+    can_rx_counts : in std_ulogic_vector(79 downto 0) := (others => '0');
+    original_stats : in std_ulogic_vector(47 downto 0) := (others => '0')
   );
 end entity;
 
@@ -38,7 +44,8 @@ architecture rtl of flexray_log_can_diagnostics is
   constant FW_MAJOR : natural range 0 to 255 := 1;
   constant FW_MINOR : natural range 0 to 255 := 1;
   constant FW_PATCH : natural range 0 to 255 := 0;
-  constant BUILD_ID : std_ulogic_vector(31 downto 0) := x"00000003";
+  constant BUILD_ID : std_ulogic_vector(31 downto 0) := x"00000004";
+  constant BASE_BUILD_ID : std_ulogic_vector(31 downto 0) := x"00000003";
   signal snapshot : std_ulogic_vector(383 downto 0) := (others => '0');
   signal sequence_number : unsigned(7 downto 0) := (others => '1');
   signal timer : natural range 0 to PERIOD_CYCLES-1 := 0;
@@ -57,11 +64,88 @@ architecture rtl of flexray_log_can_diagnostics is
   signal health_timer : natural range 0 to HEALTH_INTERVAL-1 := 0;
   signal active, frame_valid : std_ulogic := '0';
   signal frame : work.flexray.message;
+  signal observed_event : std_ulogic_vector(55 downto 0);
+  signal observed_health : std_ulogic_vector(191 downto 0);
+  signal tx_full, tx_stale : std_ulogic_vector(31 downto 0);
+
+  function saturate_16(value : std_ulogic_vector(31 downto 0)) return std_ulogic_vector is
+  begin
+    if value(31 downto 16) /= x"0000" then return x"FFFF"; end if;
+    return value(15 downto 0);
+  end function;
 begin
   assert PERIOD_CYCLES >= 32 report "Diagnostic period too short for eight pages" severity failure;
+  assert not EXTENDED_DIAGNOSTICS or HEALTH_INTERVAL >= 2
+    report "At least one diagnostic period must be available for event reports" severity failure;
   frame.flags <= (others => '0'); frame.frame_id <= (others => '0');
   frame.payload_length <= "0000100"; frame.header_crc <= (others => '0');
   frame.cycle_count <= (others => '0'); frame.crc <= (others => '0');
+  dropped_full <= tx_full;
+  dropped_stale <= tx_stale;
+
+  live : if ENABLED and EXTENDED_DIAGNOSTICS and OBSERVATION_INPUTS generate
+    signal source_reset, dest_reset, full, empty, wr_busy, rd_busy : std_logic;
+    signal write_event, read_event : std_logic;
+    signal crossed_event : std_logic_vector(55 downto 0);
+    signal event_losses : unsigned(15 downto 0);
+    signal crossed_losses : std_logic_vector(15 downto 0);
+    signal crossed_stale : std_logic_vector(31 downto 0);
+    signal crossed_rx : std_logic_vector(79 downto 0);
+  begin
+    can_reset : xpm_cdc_async_rst generic map (DEST_SYNC_FF=>4, RST_ACTIVE_HIGH=>1)
+      port map (src_arst=>rst, dest_clk=>dst_clk, dest_arst=>source_reset);
+    event_reset : xpm_cdc_async_rst generic map (DEST_SYNC_FF=>4, RST_ACTIVE_HIGH=>1)
+      port map (src_arst=>rst, dest_clk=>src_clk, dest_arst=>dest_reset);
+    write_event <= '1' when can_event(55 downto 48) /= x"00" and
+      source_reset = '0' and full = '0' and wr_busy = '0' else '0';
+    read_event <= '1' when event_flags = x"00" and
+      dest_reset = '0' and empty = '0' and rd_busy = '0' else '0';
+    observed_event <= std_ulogic_vector(crossed_event) when read_event = '1' else
+      event_flags & event_context;
+    event_crossing : xpm_fifo_async
+      generic map (
+        FIFO_MEMORY_TYPE=>"distributed", FIFO_WRITE_DEPTH=>16,
+        WRITE_DATA_WIDTH=>56, READ_DATA_WIDTH=>56, READ_MODE=>"fwft",
+        FIFO_READ_LATENCY=>0, CDC_SYNC_STAGES=>3, USE_ADV_FEATURES=>"0000", SIM_ASSERT_CHK=>1)
+      port map (
+        sleep=>'0', rst=>source_reset, wr_clk=>dst_clk, wr_en=>write_event,
+        din=>std_logic_vector(can_event), full=>full, wr_rst_busy=>wr_busy,
+        rd_clk=>src_clk, rd_en=>read_event, dout=>crossed_event, empty=>empty,
+        rd_rst_busy=>rd_busy, overflow=>open, underflow=>open, prog_full=>open,
+        prog_empty=>open, wr_data_count=>open, rd_data_count=>open, wr_ack=>open,
+        data_valid=>open, injectsbiterr=>'0', injectdbiterr=>'0', sbiterr=>open, dbiterr=>open);
+    process(dst_clk)
+    begin
+      if rising_edge(dst_clk) then
+        if source_reset = '1' then event_losses <= (others => '0');
+        elsif can_event(55 downto 48) /= x"00" and write_event = '0' and event_losses /= x"FFFF" then
+          event_losses <= event_losses+1;
+        end if;
+      end if;
+    end process;
+    losses_crossing : xpm_cdc_gray
+      generic map (DEST_SYNC_FF=>3, INIT_SYNC_FF=>1, REG_OUTPUT=>1, WIDTH=>16)
+      port map (src_clk=>dst_clk, src_in_bin=>std_logic_vector(event_losses),
+        dest_clk=>src_clk, dest_out_bin=>crossed_losses);
+    stale_crossing : xpm_cdc_gray
+      generic map (DEST_SYNC_FF=>3, INIT_SYNC_FF=>1, REG_OUTPUT=>1, WIDTH=>32)
+      port map (src_clk=>dst_clk, src_in_bin=>std_logic_vector(tx_stale),
+        dest_clk=>src_clk, dest_out_bin=>crossed_stale);
+    counts_crossing : for i in 0 to 4 generate
+      count_crossing : xpm_cdc_gray
+        generic map (DEST_SYNC_FF=>3, INIT_SYNC_FF=>1, REG_OUTPUT=>1, WIDTH=>16)
+        port map (src_clk=>dst_clk, src_in_bin=>std_logic_vector(can_rx_counts(i*16+15 downto i*16)),
+          dest_clk=>src_clk, dest_out_bin=>crossed_rx(i*16+15 downto i*16));
+    end generate;
+    observed_health <= x"0000" & std_ulogic_vector(crossed_rx) &
+      saturate_16(std_ulogic_vector(crossed_stale)) & saturate_16(tx_full) &
+      std_ulogic_vector(crossed_losses) & original_stats;
+  end generate;
+
+  fixture : if not (ENABLED and EXTENDED_DIAGNOSTICS and OBSERVATION_INPUTS) generate
+    observed_event <= event_flags & event_context;
+    observed_health <= health_pages;
+  end generate;
   process(src_clk, rst)
     variable value : std_ulogic_vector(47 downto 0);
     variable dequeue, enqueue : boolean;
@@ -101,22 +185,27 @@ begin
               -- Byte 7 marks the 100 us event schema. Keep a health report
               -- available even with a continuously full event queue.
               sampled_bank <= 2;
-              extra_payload(0) <= x"0100" & std_ulogic_vector(periods+1);
-              extra_payload(1) <= x"0101" & std_ulogic_vector(missed);
+              if OBSERVATION_INPUTS then
+                extra_payload(0) <= x"0200" & std_ulogic_vector(periods+1);
+                extra_payload(1) <= x"0201" & std_ulogic_vector(missed);
+              else
+                extra_payload(0) <= x"0100" & std_ulogic_vector(periods+1);
+                extra_payload(1) <= x"0101" & std_ulogic_vector(missed);
+              end if;
               if health_timer /= HEALTH_INTERVAL-1 then health_bank <= 0; end if;
             else
               sampled_bank <= health_bank;
-              extra_payload(0) <= health_pages(health_bank*96+47 downto health_bank*96);
-              extra_payload(1) <= health_pages(health_bank*96+95 downto health_bank*96+48);
+              extra_payload(0) <= observed_health(health_bank*96+47 downto health_bank*96);
+              extra_payload(1) <= observed_health(health_bank*96+95 downto health_bank*96+48);
               health_bank <= health_bank+1;
             end if;
           end if;
         else timer <= timer+1; end if;
-        if EXTENDED_DIAGNOSTICS and event_flags /= x"00" then
+        if EXTENDED_DIAGNOSTICS and observed_event(55 downto 48) /= x"00" then
           event_seq <= event_seq+1;
           if queued < EVENT_QUEUE_DEPTH or dequeue then
-            event_records(tail)(0) <= event_flags & std_ulogic_vector(event_seq) & std_ulogic_vector(ticks);
-            event_records(tail)(1) <= event_context;
+            event_records(tail)(0) <= observed_event(55 downto 48) & std_ulogic_vector(event_seq) & std_ulogic_vector(ticks);
+            event_records(tail)(1) <= observed_event(47 downto 0);
             tail <= (tail+1) mod EVENT_QUEUE_DEPTH;
             enqueue := true;
           elsif missed /= x"FFFFFFFF" then
@@ -132,7 +221,11 @@ begin
             frame.data(2) <= std_logic_vector(to_unsigned(FW_MINOR, 8));
             frame.data(3) <= std_logic_vector(to_unsigned(FW_PATCH, 8));
             for byte_index in 0 to 3 loop
-              frame.data(4+byte_index) <= std_logic_vector(BUILD_ID(byte_index*8+7 downto byte_index*8));
+              if EXTENDED_DIAGNOSTICS and OBSERVATION_INPUTS then
+                frame.data(4+byte_index) <= std_logic_vector(BUILD_ID(byte_index*8+7 downto byte_index*8));
+              else
+                frame.data(4+byte_index) <= std_logic_vector(BASE_BUILD_ID(byte_index*8+7 downto byte_index*8));
+              end if;
             end loop;
           elsif page >= 9 then
             if extra_event then
@@ -145,7 +238,7 @@ begin
             frame.data(1) <= std_logic_vector(sequence_number);
             value := extra_payload(page-9);
             for byte_index in 0 to 5 loop
-              frame.data(2+byte_index) <= value(byte_index*8+7 downto byte_index*8);
+              frame.data(2+byte_index) <= std_logic_vector(value(byte_index*8+7 downto byte_index*8));
             end loop;
           else
             value := snapshot(page*48+47 downto page*48);
@@ -170,5 +263,5 @@ begin
     src_clk => src_clk, dst_clk => dst_clk, rst => rst,
     frame_valid => frame_valid, frame => frame,
     m_valid => m_valid, m_ready => m_ready, m_data => m_data,
-    dropped_full => dropped_full, dropped_stale => dropped_stale);
+    dropped_full => tx_full, dropped_stale => tx_stale);
 end architecture;

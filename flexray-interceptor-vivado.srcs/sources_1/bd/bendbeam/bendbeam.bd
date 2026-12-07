@@ -12,7 +12,6 @@
     },
     "design_tree": {
       "clk_wiz_0": "",
-      "flexray_torque_inter_0": "",
       "util_vector_logic_0": "",
       "divider_1": "",
       "SPI_SLAVE_0": "",
@@ -21,7 +20,8 @@
       "control_snapshot_0": "",
       "flexray_interceptor_0": "",
       "flexray_log_can_diagnostics_0": "",
-      "can_telemetry_mux_0": ""
+      "can_telemetry_mux_0": "",
+      "flexray_torque_inter_0": ""
     },
     "ports": {
       "CLK12M": {
@@ -271,77 +271,6 @@
           },
           "PRIM_IN_FREQ": {
             "value": "12.000"
-          }
-        }
-      },
-      "flexray_torque_inter_0": {
-        "vlnv": "xilinx.com:module_ref:flexray_torque_intercept:1.0",
-        "ip_revision": "1",
-        "xci_name": "bendbeam_flexray_torque_inter_0_0",
-        "xci_path": "ip\\bendbeam_flexray_torque_inter_0_0\\bendbeam_flexray_torque_inter_0_0.xci",
-        "inst_hier_path": "flexray_torque_inter_0",
-        "reference_info": {
-          "ref_type": "hdl",
-          "ref_name": "flexray_torque_intercept",
-          "boundary_crc": "0x0"
-        },
-        "ports": {
-          "clk": {
-            "type": "clk",
-            "direction": "I",
-            "parameters": {
-              "ASSOCIATED_RESET": {
-                "value": "rst",
-                "value_src": "constant"
-              },
-              "FREQ_HZ": {
-                "value": "80000000",
-                "value_src": "ip_prop"
-              },
-              "PHASE": {
-                "value": "0.0",
-                "value_src": "ip_prop"
-              },
-              "CLK_DOMAIN": {
-                "value": "/clk_wiz_0_clk_out1",
-                "value_src": "ip_prop"
-              }
-            }
-          },
-          "rst": {
-            "type": "rst",
-            "direction": "I",
-            "parameters": {
-              "POLARITY": {
-                "value": "ACTIVE_HIGH",
-                "value_src": "ip_prop"
-              }
-            }
-          },
-          "rx": {
-            "direction": "I"
-          },
-          "torque": {
-            "direction": "I",
-            "left": "13",
-            "right": "0"
-          },
-          "sign": {
-            "direction": "I",
-            "left": "8",
-            "right": "0"
-          },
-          "enable": {
-            "direction": "I"
-          },
-          "tx": {
-            "direction": "O"
-          },
-          "override": {
-            "direction": "O"
-          },
-          "sync_debug": {
-            "direction": "O"
           }
         }
       },
@@ -615,6 +544,16 @@
           "cruise_hud_sample": {
             "direction": "I",
             "left": "17",
+            "right": "0"
+          },
+          "diag_event": {
+            "direction": "O",
+            "left": "55",
+            "right": "0"
+          },
+          "diag_rx_counts": {
+            "direction": "O",
+            "left": "79",
             "right": "0"
           }
         }
@@ -900,6 +839,11 @@
             "direction": "O",
             "left": "17",
             "right": "0"
+          },
+          "diag_original_stats": {
+            "direction": "O",
+            "left": "47",
+            "right": "0"
           }
         }
       },
@@ -914,6 +858,12 @@
             "value": "506"
           },
           "ENABLED": {
+            "value": "true"
+          },
+          "EXTENDED_DIAGNOSTICS": {
+            "value": "true"
+          },
+          "OBSERVATION_INPUTS": {
             "value": "true"
           }
         },
@@ -994,6 +944,36 @@
             "direction": "O",
             "left": "31",
             "right": "0"
+          },
+          "event_flags": {
+            "direction": "I",
+            "left": "7",
+            "right": "0"
+          },
+          "event_context": {
+            "direction": "I",
+            "left": "47",
+            "right": "0"
+          },
+          "health_pages": {
+            "direction": "I",
+            "left": "191",
+            "right": "0"
+          },
+          "can_event": {
+            "direction": "I",
+            "left": "55",
+            "right": "0"
+          },
+          "can_rx_counts": {
+            "direction": "I",
+            "left": "79",
+            "right": "0"
+          },
+          "original_stats": {
+            "direction": "I",
+            "left": "47",
+            "right": "0"
           }
         }
       },
@@ -1072,6 +1052,87 @@
           "m_data": {
             "direction": "O",
             "left": "78",
+            "right": "0"
+          }
+        }
+      },
+      "flexray_torque_inter_0": {
+        "vlnv": "xilinx.com:module_ref:flexray_torque_intercept:1.0",
+        "ip_revision": "1",
+        "xci_name": "bendbeam_flexray_torque_inter_0_1",
+        "xci_path": "ip\\bendbeam_flexray_torque_inter_0_1\\bendbeam_flexray_torque_inter_0_1.xci",
+        "inst_hier_path": "flexray_torque_inter_0",
+        "reference_info": {
+          "ref_type": "hdl",
+          "ref_name": "flexray_torque_intercept",
+          "boundary_crc": "0x0"
+        },
+        "ports": {
+          "clk": {
+            "type": "clk",
+            "direction": "I",
+            "parameters": {
+              "ASSOCIATED_RESET": {
+                "value": "rst",
+                "value_src": "constant"
+              },
+              "FREQ_HZ": {
+                "value": "80000000",
+                "value_src": "ip_prop"
+              },
+              "PHASE": {
+                "value": "0.0",
+                "value_src": "ip_prop"
+              },
+              "CLK_DOMAIN": {
+                "value": "/clk_wiz_0_clk_out1",
+                "value_src": "ip_prop"
+              }
+            }
+          },
+          "rst": {
+            "type": "rst",
+            "direction": "I",
+            "parameters": {
+              "POLARITY": {
+                "value": "ACTIVE_HIGH",
+                "value_src": "ip_prop"
+              }
+            }
+          },
+          "rx": {
+            "direction": "I"
+          },
+          "torque": {
+            "direction": "I",
+            "left": "13",
+            "right": "0"
+          },
+          "sign": {
+            "direction": "I",
+            "left": "8",
+            "right": "0"
+          },
+          "enable": {
+            "direction": "I"
+          },
+          "tx": {
+            "direction": "O"
+          },
+          "override": {
+            "direction": "O"
+          },
+          "sync_debug": {
+            "direction": "O"
+          },
+          "diag_event_flags": {
+            "direction": "O",
+            "left": "7",
+            "right": "0"
+          },
+          "diag_event_context": {
+            "direction": "O",
+            "left": "47",
             "right": "0"
           }
         }
@@ -1174,12 +1235,12 @@
           "clk_wiz_0/clk_out1",
           "SPI_SLAVE_0/CLK",
           "divider_1/clk",
-          "flexray_torque_inter_0/clk",
           "flexray_can_telemetry_0/src_clk",
           "control_snapshot_0/dst_clk",
           "flexray_interceptor_0/clk",
           "flexray_log_can_diagnostics_0/src_clk",
-          "joystick_decoder_0/hud_src_clk"
+          "joystick_decoder_0/hud_src_clk",
+          "flexray_torque_inter_0/clk"
         ]
       },
       "clk_wiz_0_clk_out3": {
@@ -1234,6 +1295,12 @@
           "joystick_decoder_0/cruise_hud_sample"
         ]
       },
+      "flexray_interceptor_0_diag_original_stats": {
+        "ports": [
+          "flexray_interceptor_0/diag_original_stats",
+          "flexray_log_can_diagnostics_0/original_stats"
+        ]
+      },
       "flexray_interceptor_0_log_stats": {
         "ports": [
           "flexray_interceptor_0/log_stats",
@@ -1249,8 +1316,8 @@
       "flexray_interceptor_0_rx": {
         "ports": [
           "flexray_interceptor_0/rx",
-          "flexray_torque_inter_0/rx",
-          "flexray_can_telemetry_0/rx"
+          "flexray_can_telemetry_0/rx",
+          "flexray_torque_inter_0/rx"
         ]
       },
       "flexray_interceptor_0_send_log": {
@@ -1295,6 +1362,18 @@
           "can_telemetry_mux_0/b_valid"
         ]
       },
+      "flexray_torque_inter_0_diag_event_context": {
+        "ports": [
+          "flexray_torque_inter_0/diag_event_context",
+          "flexray_log_can_diagnostics_0/event_context"
+        ]
+      },
+      "flexray_torque_inter_0_diag_event_flags": {
+        "ports": [
+          "flexray_torque_inter_0/diag_event_flags",
+          "flexray_log_can_diagnostics_0/event_flags"
+        ]
+      },
       "flexray_torque_inter_0_override": {
         "ports": [
           "flexray_torque_inter_0/override",
@@ -1317,6 +1396,18 @@
         "ports": [
           "joystick_decoder_0/debug",
           "LED2"
+        ]
+      },
+      "joystick_decoder_0_diag_event": {
+        "ports": [
+          "joystick_decoder_0/diag_event",
+          "flexray_log_can_diagnostics_0/can_event"
+        ]
+      },
+      "joystick_decoder_0_diag_rx_counts": {
+        "ports": [
+          "joystick_decoder_0/diag_rx_counts",
+          "flexray_log_can_diagnostics_0/can_rx_counts"
         ]
       },
       "joystick_decoder_0_enCan": {
@@ -1367,13 +1458,13 @@
           "SPI_SLAVE_0/RST",
           "divider_1/rst",
           "clk_wiz_0/reset",
-          "flexray_torque_inter_0/rst",
           "joystick_decoder_0/rst",
           "flexray_can_telemetry_0/rst",
           "control_snapshot_0/rst",
           "flexray_interceptor_0/rst",
           "flexray_log_can_diagnostics_0/rst",
-          "can_telemetry_mux_0/rst"
+          "can_telemetry_mux_0/rst",
+          "flexray_torque_inter_0/rst"
         ]
       }
     }

@@ -3,6 +3,7 @@
 #       Diagnostic CAN 0x1FA and cruise HUD CAN 0x1FB are enabled by default.
 #       prepare = refresh/copy the saved BD, skip synthesis/implementation.
 #       hud = alias for 0; hud-off = verify with cruise HUD disabled.
+#       report-only = verify the connected design and retain timing reports only.
 set repo [file normalize [file join [file dirname [info script]] ..]]
 if {[catch {
 set mode [lindex $argv 0]
@@ -39,23 +40,14 @@ set_property generate_synth_checkpoint false [get_files fifo_generator_0.xci]
 update_compile_order -fileset sources_1
 open_bd_design [get_files bendbeam.bd]
 puts "REFRESH_MODULE_START"
-if {[llength [get_bd_pins -quiet joystick_decoder_0/cruise_hud_sample]] == 0} {
-set connections {}
-foreach pin [get_bd_pins -of_objects [get_bd_cells joystick_decoder_0]] {
-  set net [get_bd_nets -quiet -of_objects $pin]
-  if {[llength $net]} { lappend connections [list [file tail $pin] $net] }
-}
-delete_bd_objs [get_bd_cells joystick_decoder_0]
-create_bd_cell -type module -reference joystick_decoder joystick_decoder_0
-foreach connection $connections {
-  connect_bd_net -net [lindex $connection 1] [get_bd_pins joystick_decoder_0/[lindex $connection 0]]
-}
-}
-puts "REFRESH_MODULE_DONE"
 proc refresh_logging_reference {name reference} {
   set connections {}
   set configuration {}
-  foreach parameter {ENABLED CAN_ID PERIOD_CYCLES MAX_AGE_CYCLES} {
+  foreach parameter {
+    ENABLED CAN_ID PERIOD_CYCLES MAX_AGE_CYCLES EXTENDED_DIAGNOSTICS OBSERVATION_INPUTS
+    CLOCKS_PER_EVENT_TICK EVENT_QUEUE_DEPTH HEALTH_INTERVAL
+    ENABLE_CAN_TELEMETRY ENABLE_CRUISE_HUD HUD_PERIOD_CYCLES HUD_TIMEOUT_CYCLES SYNC_TIMEOUT_CYCLES
+  } {
     if {[lsearch -exact [list_property [get_bd_cells $name]] CONFIG.$parameter] >= 0} {
       lappend configuration CONFIG.$parameter [get_property CONFIG.$parameter [get_bd_cells $name]]
     }
@@ -71,15 +63,24 @@ proc refresh_logging_reference {name reference} {
     connect_bd_net -net [lindex $connection 1] [get_bd_pins $name/[lindex $connection 0]]
   }
 }
+if {[llength [get_bd_pins -quiet joystick_decoder_0/diag_event]] == 0} {
+  refresh_logging_reference joystick_decoder_0 joystick_decoder
+}
+if {[llength [get_bd_pins -quiet flexray_torque_inter_0/diag_event_flags]] == 0} {
+  refresh_logging_reference flexray_torque_inter_0 flexray_torque_intercept
+}
 if {[llength [get_bd_pins -quiet flexray_interceptor_0/cruise_hud_sample]] == 0 ||
     [llength [get_bd_pins -quiet flexray_interceptor_0/log_stats]] == 0 ||
+    [llength [get_bd_pins -quiet flexray_interceptor_0/diag_original_stats]] == 0 ||
     [get_property LEFT [get_bd_pins flexray_interceptor_0/log_stats]] != 383} {
   refresh_logging_reference flexray_interceptor_0 flexray_interceptor
 }
 if {[llength [get_bd_cells -quiet flexray_log_can_diagnostics_0]] &&
-    [get_property LEFT [get_bd_pins flexray_log_can_diagnostics_0/stats]] != 383} {
+    ([llength [get_bd_pins -quiet flexray_log_can_diagnostics_0/can_event]] == 0 ||
+    [get_property LEFT [get_bd_pins flexray_log_can_diagnostics_0/stats]] != 383)} {
   refresh_logging_reference flexray_log_can_diagnostics_0 flexray_log_can_diagnostics
 }
+puts "REFRESH_MODULE_DONE"
 if {[llength [get_bd_nets -quiet -of_objects [get_bd_pins flexray_interceptor_0/spi_byte_done]]] == 0} {
   connect_bd_net [get_bd_pins SPI_SLAVE_0/DOUT_VLD] [get_bd_pins flexray_interceptor_0/spi_byte_done]
 }
@@ -114,6 +115,19 @@ if {[llength [get_bd_cells -quiet flexray_log_can_diagnostics_0]] == 0} {
 }
 set_property CONFIG.ENABLED true [get_bd_cells flexray_log_can_diagnostics_0]
 set_property CONFIG.CAN_ID 506 [get_bd_cells flexray_log_can_diagnostics_0]
+set_property -dict {CONFIG.EXTENDED_DIAGNOSTICS true CONFIG.OBSERVATION_INPUTS true} [get_bd_cells flexray_log_can_diagnostics_0]
+foreach {signal pin} {
+  event_flags flexray_torque_inter_0/diag_event_flags
+  event_context flexray_torque_inter_0/diag_event_context
+  can_event joystick_decoder_0/diag_event
+  can_rx_counts joystick_decoder_0/diag_rx_counts
+  original_stats flexray_interceptor_0/diag_original_stats
+} {
+  set sink [get_bd_pins flexray_log_can_diagnostics_0/$signal]
+  if {[llength [get_bd_nets -quiet -of_objects $sink]] == 0} {
+    connect_bd_net [get_bd_pins $pin] $sink
+  }
+}
 if {[llength [get_bd_cells -quiet control_snapshot_0]] == 0} {
   create_bd_cell -type module -reference control_snapshot control_snapshot_0
   connect_bd_net [get_bd_pins clk_wiz_0/clk_out3] [get_bd_pins control_snapshot_0/src_clk]
@@ -170,7 +184,7 @@ if {[llength $dadc_rams] == 0 || [llength $bcm_rams] == 0 || [llength $original_
 puts "LOG_FIFO_RAM_RESULT dadc=[llength $dadc_rams] bcm=[llength $bcm_rams] original=[llength $original_rams] depth=32"
 read_xdc [file join $repo flexray-interceptor-vivado.srcs constrs_1 new control_snapshot_cdc.xdc]
 read_xdc [file join $repo flexray-interceptor-vivado.srcs constrs_1 new spi_cdc.xdc]
-write_checkpoint -force [file join $build synthesized.dcp]
+if {$mode ne "report-only"} { write_checkpoint -force [file join $build synthesized.dcp] }
 opt_design
 place_design
 phys_opt_design
@@ -185,7 +199,7 @@ report_methodology -file [file join $build methodology.rpt]
 report_drc -file [file join $build drc.rpt]
 report_utilization -file [file join $build utilization.rpt]
 source [file join $repo scripts check_spi_paths.tcl]
-write_checkpoint -force [file join $build routed.dcp]
+if {$mode ne "report-only"} { write_checkpoint -force [file join $build routed.dcp] }
 check_spi_paths $build
 set setup [get_timing_paths -delay_type max -max_paths 1]
 set hold [get_timing_paths -delay_type min -max_paths 1]

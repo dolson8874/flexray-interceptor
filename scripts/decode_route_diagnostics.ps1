@@ -9,10 +9,12 @@ $identities = [System.Collections.Generic.List[object]]::new()
 $extensions = [System.Collections.Generic.List[object]]::new()
 $eventPending = @{}
 $eventSchema = @{}
+$contextSchema = @{}
 $events = [System.Collections.Generic.List[object]]::new()
+$healthMetrics = [System.Collections.Generic.List[object]]::new()
 $invalid = 0
 foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
-    if ([int]$row.length -ne 8) { $invalid++; continue }
+    if ([int]$row.length -ne 8 -or $row.data_hex -notmatch '\A[0-9a-fA-F]{16}\z') { $invalid++; continue }
     $bytes = [byte[]]::new(8)
     for ($index = 0; $index -lt 8; $index++) { $bytes[$index] = [Convert]::ToByte($row.data_hex.Substring($index*2,2),16) }
     $time = [double]::Parse($row.time_s,[Globalization.CultureInfo]::InvariantCulture)
@@ -32,7 +34,9 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
             $entry.event_flags=$bytes[7]
             $event = [pscustomobject]@{time_s=$time;source=$entry.source;snapshot_seq=$bytes[1];
                 fpga_ticks=$entry.fpga_ticks;fpga_ms=$null;event_seq=$bytes[6];event_flags=$bytes[7];
-                context_hex=$null;pair_complete=$false}
+                context_hex=$null;pair_complete=$false;diagnostic_causes=$null;flexray_cycle=$null;
+                flexray_words=$null;expected_counter=$null;observed_counter=$null;reference_age_ms=$null;
+                hud_ready=$null;hud_watchdog_expired=$null;hud_counter=$null;hud_age_ms=$null;steer_age_ms=$null}
             $events.Add($event)
             $eventPending[$entry.source] = $event
         } elseif ($bytes[0] -eq 0x29 -and $eventPending.ContainsKey($entry.source)) {
@@ -43,10 +47,12 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
                 $event.pair_complete = $true
             }
             $eventPending.Remove($entry.source)
-        } elseif ($bytes[0] -eq 0x2E -and $bytes[7] -le 1 -and $bytes[6] -le 1) {
-            $unit = if ($bytes[7] -eq 1) { 100 } else { 1000 }
+        } elseif ($bytes[0] -eq 0x2E -and $bytes[7] -le 2 -and $bytes[6] -le 1) {
+            $unit = if ($bytes[7] -eq 0) { 1000 } else { 100 }
             if (!$eventSchema.ContainsKey($entry.source)) { $eventSchema[$entry.source] = $unit }
             elseif ($eventSchema[$entry.source] -ne $unit) { $eventSchema[$entry.source] = 0 }
+            if (!$contextSchema.ContainsKey($entry.source)) { $contextSchema[$entry.source] = $bytes[7] }
+            elseif ($contextSchema[$entry.source] -ne $bytes[7]) { $contextSchema[$entry.source] = -1 }
             if ($bytes[6] -eq 0) { $entry.report_period=[BitConverter]::ToUInt32($bytes,2) }
             if ($bytes[6] -eq 1) { $entry.missed_events=[BitConverter]::ToUInt32($bytes,2) }
         }
@@ -75,8 +81,57 @@ foreach ($row in @($extensions.ToArray()) + @($events.ToArray())) {
     $unit = if ($EventTickUs -ne 0) { $EventTickUs } else { $eventSchema[$row.source] }
     if ($null -ne $row.fpga_ticks -and $unit) { $row.fpga_ms = $row.fpga_ticks * ($unit / 1000.0) }
 }
+$causes = @('header_crc','frame_crc','short_frame','counter_mismatch','reference_timeout',
+    'sync_acquired','hud_timeout','steering_timeout')
+foreach ($event in $events) {
+    if ($contextSchema[$event.source] -ne 2) { continue }
+    $labels = for ($bit=0; $bit -lt $causes.Length; $bit++) {
+        if ($event.event_flags -band (1 -shl $bit)) { $causes[$bit] }
+    }
+    $event.diagnostic_causes = $labels -join ','
+    if (!$event.pair_complete) { continue }
+    $context = [byte[]]::new(6)
+    for ($i=0; $i -lt 6; $i++) { $context[$i] = [Convert]::ToByte($event.context_hex.Substring($i*2,2),16) }
+    if ($event.event_flags -band 0xC0) {
+        $hudAge = [BitConverter]::ToUInt16($context,1)
+        $steerAge = [BitConverter]::ToUInt16($context,3)
+        $event.hud_watchdog_expired = [bool]($context[5] -band 4)
+        if ($hudAge -ne 65535) { $event.hud_counter=$context[0]; $event.hud_age_ms=$hudAge*10 }
+        if ($steerAge -ne 65535) { $event.steer_age_ms=$steerAge*10 }
+    } else {
+        if ($context[0] -band 64) {
+            $event.flexray_cycle = $context[0] -band 63
+            $event.flexray_words = $context[1] -band 127
+        }
+        if ($context[0] -band 128) {
+            $event.expected_counter = $context[2] -shr 4
+            $event.observed_counter = $context[2] -band 15
+        }
+        $event.hud_ready = [bool]($context[1] -band 128)
+        $age = [int]$context[3] + ([int]$context[4] -shl 8) + ([int]$context[5] -shl 16)
+        if ($age -ne 16777215 -and !($event.event_flags -band 32)) { $event.reference_age_ms = $age / 80000.0 }
+    }
+}
+foreach ($row in $extensions) {
+    if ($contextSchema[$row.source] -ne 2 -or $row.page -lt 0x2A -or $row.page -gt 0x2D) { continue }
+    $context = [byte[]]::new(6)
+    for ($i=0; $i -lt 6; $i++) { $context[$i] = [Convert]::ToByte($row.payload_hex.Substring($i*2,2),16) }
+    $metrics = switch ($row.page) {
+        0x2A { [ordered]@{source5_drops=[BitConverter]::ToUInt32($context,0);source5_peak=[BitConverter]::ToUInt16($context,4)} }
+        0x2B { [ordered]@{can_event_cdc_drops=[BitConverter]::ToUInt16($context,0);
+            tx_queue_full_drops=[BitConverter]::ToUInt16($context,2);tx_queue_stale_drops=[BitConverter]::ToUInt16($context,4)} }
+        0x2C { [ordered]@{hud_crc_rejects=[BitConverter]::ToUInt16($context,0);
+            hud_dlc_rejects=[BitConverter]::ToUInt16($context,2);hud_repeated_counter=[BitConverter]::ToUInt16($context,4)} }
+        0x2D { [ordered]@{steering_crc_rejects=[BitConverter]::ToUInt16($context,0);steering_dlc_rejects=[BitConverter]::ToUInt16($context,2)} }
+    }
+    foreach ($name in $metrics.Keys) {
+        $healthMetrics.Add([pscustomobject]@{time_s=$row.time_s;source=$row.source;
+            snapshot_seq=$row.snapshot_seq;metric=$name;value=$metrics[$name]})
+    }
+}
 $extensions | Export-Csv (Join-Path $Results 'extended_diagnostics.csv') -NoTypeInformation
 $events | Export-Csv (Join-Path $Results 'diagnostic_events.csv') -NoTypeInformation
+$healthMetrics | Export-Csv (Join-Path $Results 'diagnostic_health.csv') -NoTypeInformation
 if ($snapshots.Count -lt 2 -or $snapshots[-1].time_s -le $snapshots[0].time_s) {
     $summary=[ordered]@{complete_snapshots=$snapshots.Count;identity_records=$identities.Count;
         extension_records=$extensions.Count;invalid_records=$invalid;interval_s=$null}

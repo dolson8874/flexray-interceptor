@@ -1,14 +1,18 @@
 {
   "schema": "xilinx.com:schema:json_instance:1.0",
   "ip_inst": {
-    "xci_name": "bendbeam_flexray_torque_inter_0_0",
+    "xci_name": "bendbeam_flexray_torque_inter_0_1",
     "cell_name": "flexray_torque_inter_0",
     "component_reference": "xilinx.com:module_ref:flexray_torque_intercept:1.0",
     "ip_revision": "1",
-    "gen_directory": "../../../../../../flexray-interceptor-vivado.gen/sources_1/bd/bendbeam/ip/bendbeam_flexray_torque_inter_0_0",
+    "gen_directory": "../../../../../../flexray-interceptor-vivado.gen/sources_1/bd/bendbeam/ip/bendbeam_flexray_torque_inter_0_1",
     "parameters": {
       "component_parameters": {
-        "Component_Name": [ { "value": "bendbeam_flexray_torque_inter_0_0", "resolve_type": "user", "usage": "all" } ]
+        "SYNC_TIMEOUT_CYCLES": [ { "value": "8000000", "resolve_type": "user", "format": "long", "usage": "all" } ],
+        "Component_Name": [ { "value": "bendbeam_flexray_torque_inter_0_1", "resolve_type": "user", "usage": "all" } ]
+      },
+      "model_parameters": {
+        "SYNC_TIMEOUT_CYCLES": [ { "value": "8000000", "resolve_type": "generated", "format": "long", "usage": "all" } ]
       },
       "project_parameters": {
         "ARCHITECTURE": [ { "value": "spartan7" } ],
@@ -18,7 +22,7 @@
         "PACKAGE": [ { "value": "csga324" } ],
         "PREFHDL": [ { "value": "VHDL" } ],
         "SILICON_REVISION": [ { "value": "" } ],
-        "SIMULATOR_LANGUAGE": [ { "value": "VHDL" } ],
+        "SIMULATOR_LANGUAGE": [ { "value": "MIXED" } ],
         "SPEEDGRADE": [ { "value": "-1Q" } ],
         "STATIC_POWER": [ { "value": "" } ],
         "TEMPERATURE_GRADE": [ { "value": "Q" } ]
@@ -27,7 +31,7 @@
         "IPCONTEXT": [ { "value": "IP_Integrator" } ],
         "IPREVISION": [ { "value": "1" } ],
         "MANAGED": [ { "value": "TRUE" } ],
-        "OUTPUTDIR": [ { "value": "../../../../../../flexray-interceptor-vivado.gen/sources_1/bd/bendbeam/ip/bendbeam_flexray_torque_inter_0_0" } ],
+        "OUTPUTDIR": [ { "value": "../../../../../../flexray-interceptor-vivado.gen/sources_1/bd/bendbeam/ip/bendbeam_flexray_torque_inter_0_1" } ],
         "SELECTEDSIMMODEL": [ { "value": "" } ],
         "SHAREDDIR": [ { "value": "../../ipshared" } ],
         "SWVERSION": [ { "value": "2024.2" } ],
@@ -44,7 +48,9 @@
         "enable": [ { "direction": "in" } ],
         "tx": [ { "direction": "out" } ],
         "override": [ { "direction": "out" } ],
-        "sync_debug": [ { "direction": "out" } ]
+        "sync_debug": [ { "direction": "out" } ],
+        "diag_event_flags": [ { "direction": "out", "size_left": "7", "size_right": "0" } ],
+        "diag_event_context": [ { "direction": "out", "size_left": "47", "size_right": "0" } ]
       },
       "interfaces": {
         "rst": {
