@@ -20,4 +20,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Simulation failed' }
     $simulationLog = Get-Content xsim.log -Raw
     if ($simulationLog -notmatch 'TEST_SUMMARY log_diagnostics failures=0' -or $simulationLog -match '(?m)^(Error|Failure|Fatal):') { throw 'Logging diagnostics tests failed' }
+    & (Join-Path $VivadoBin 'xelab.bat') --rangecheck work.log_diagnostics_extended_tb work.glbl -L xpm -s log_diagnostics_extended
+    if ($LASTEXITCODE -ne 0) { throw 'Extended diagnostics elaboration failed' }
+    & (Join-Path $VivadoBin 'xsim.bat') log_diagnostics_extended -runall -log extended.log
+    $extendedLog = Get-Content extended.log -Raw
+    if ($LASTEXITCODE -ne 0 -or $extendedLog -notmatch 'TEST_SUMMARY log_diagnostics failures=0' -or $extendedLog -match '(?m)^(Error|Failure|Fatal):') { throw 'Extended diagnostics test failed' }
 } finally { Pop-Location }

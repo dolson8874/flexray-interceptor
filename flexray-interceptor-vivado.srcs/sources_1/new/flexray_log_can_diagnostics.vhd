@@ -12,7 +12,9 @@ entity flexray_log_can_diagnostics is
     ENABLED : boolean := false;
     CAN_ID : natural range 0 to 2047 := 16#1FA#;
     PERIOD_CYCLES : positive := 80000000;
-    MAX_AGE_CYCLES : positive := 80000000
+    MAX_AGE_CYCLES : positive := 80000000;
+    EXTENDED_DIAGNOSTICS : boolean := false;
+    CLOCKS_PER_MS : positive := 80000
   );
   port (
     src_clk, dst_clk, rst : in std_ulogic;
@@ -20,7 +22,11 @@ entity flexray_log_can_diagnostics is
     m_valid : out std_ulogic;
     m_ready : in std_ulogic;
     m_data : out std_ulogic_vector(78 downto 0);
-    dropped_full, dropped_stale : out std_ulogic_vector(31 downto 0)
+    dropped_full, dropped_stale : out std_ulogic_vector(31 downto 0);
+    -- Inputs are sampled in src_clk. event_flags is a one-cycle bitmap.
+    event_flags : in std_ulogic_vector(7 downto 0) := (others => '0');
+    event_context : in std_ulogic_vector(47 downto 0) := (others => '0');
+    health_pages : in std_ulogic_vector(191 downto 0) := (others => '0')
   );
 end entity;
 
@@ -34,7 +40,17 @@ architecture rtl of flexray_log_can_diagnostics is
   signal snapshot : std_ulogic_vector(383 downto 0) := (others => '0');
   signal sequence_number : unsigned(7 downto 0) := (others => '1');
   signal timer : natural range 0 to PERIOD_CYCLES-1 := 0;
-  signal page : natural range 0 to 8 := 0;
+  signal page : natural range 0 to 10 := 0;
+  type page_pair is array (0 to 1) of std_ulogic_vector(47 downto 0);
+  signal extra_payload : page_pair;
+  signal extra_event : boolean := false;
+  signal health_bank, sampled_bank : natural range 0 to 2 := 0;
+  signal pending : std_ulogic := '0';
+  signal first_flags : std_ulogic_vector(7 downto 0);
+  signal first_context : std_ulogic_vector(47 downto 0);
+  signal ticks, first_tick, missed, periods : unsigned(31 downto 0);
+  signal event_seq, first_seq : unsigned(7 downto 0);
+  signal ms_divider : natural range 0 to CLOCKS_PER_MS-1 := 0;
   signal active, frame_valid : std_ulogic := '0';
   signal frame : work.flexray.message;
 begin
@@ -49,13 +65,50 @@ begin
       timer <= 0; page <= 0; active <= '0'; frame_valid <= '0';
       snapshot <= (others => '0'); sequence_number <= (others => '1');
       frame.data <= (others => (others => '0'));
+      pending <= '0'; ticks <= (others => '0'); ms_divider <= 0; periods <= (others => '0');
+      missed <= (others => '0'); event_seq <= (others => '0');
+      health_bank <= 0; sampled_bank <= 0; extra_event <= false;
     elsif rising_edge(src_clk) then
       frame_valid <= '0';
       if ENABLED then
+        if EXTENDED_DIAGNOSTICS then
+          if ms_divider = CLOCKS_PER_MS-1 then
+            ticks <= ticks+1; ms_divider <= 0;
+          else ms_divider <= ms_divider+1; end if;
+        end if;
         if timer = PERIOD_CYCLES-1 then
           timer <= 0; snapshot <= stats; sequence_number <= sequence_number+1;
           active <= '1'; page <= 0;
+          if EXTENDED_DIAGNOSTICS then
+            periods <= periods+1;
+            extra_event <= pending = '1';
+            if pending = '1' then
+              extra_payload(0) <= first_flags & std_ulogic_vector(first_seq) & std_ulogic_vector(first_tick);
+              extra_payload(1) <= first_context;
+              pending <= '0';
+            else
+              sampled_bank <= health_bank;
+              case health_bank is
+                when 0 | 1 =>
+                  extra_payload(0) <= health_pages(health_bank*96+47 downto health_bank*96);
+                  extra_payload(1) <= health_pages(health_bank*96+95 downto health_bank*96+48);
+                when others =>
+                  extra_payload(0) <= x"0000" & std_ulogic_vector(periods+1);
+                  extra_payload(1) <= x"0001" & std_ulogic_vector(missed);
+              end case;
+              health_bank <= (health_bank+1) mod 3;
+            end if;
+          end if;
         else timer <= timer+1; end if;
+        if EXTENDED_DIAGNOSTICS and event_flags /= x"00" then
+          event_seq <= event_seq+1;
+          if pending = '0' or timer = PERIOD_CYCLES-1 then
+            first_tick <= ticks; first_seq <= event_seq; first_flags <= event_flags;
+            first_context <= event_context; pending <= '1';
+          elsif missed /= x"FFFFFFFF" then
+            missed <= missed+1;
+          end if;
+        end if;
         if active = '1' and frame_valid = '0' then
           if page = 8 then
             frame.data(0) <= x"2F";
@@ -64,6 +117,19 @@ begin
             frame.data(3) <= std_logic_vector(to_unsigned(FW_PATCH, 8));
             for byte_index in 0 to 3 loop
               frame.data(4+byte_index) <= std_logic_vector(BUILD_ID(byte_index*8+7 downto byte_index*8));
+            end loop;
+          elsif page >= 9 then
+            if extra_event then
+              frame.data(0) <= std_logic_vector(to_unsigned(16#28#+page-9, 8));
+            elsif sampled_bank = 2 then
+              frame.data(0) <= x"2E";
+            else
+              frame.data(0) <= std_logic_vector(to_unsigned(16#2A#+2*sampled_bank+page-9, 8));
+            end if;
+            frame.data(1) <= std_logic_vector(sequence_number);
+            value := extra_payload(page-9);
+            for byte_index in 0 to 5 loop
+              frame.data(2+byte_index) <= value(byte_index*8+7 downto byte_index*8);
             end loop;
           else
             value := snapshot(page*48+47 downto page*48);
@@ -74,7 +140,9 @@ begin
             end loop;
           end if;
           frame_valid <= '1';
-          if page = 8 then active <= '0'; else page <= page+1; end if;
+          if page = 10 or (page = 8 and not EXTENDED_DIAGNOSTICS) then
+            active <= '0';
+          else page <= page+1; end if;
         end if;
       end if;
     end if;

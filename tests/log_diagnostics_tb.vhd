@@ -4,7 +4,9 @@ use ieee.numeric_std.all;
 use std.env.all;
 use work.can_reference.all;
 
-entity log_diagnostics_tb is end entity;
+entity log_diagnostics_tb is
+  generic (EXTENDED : boolean := false);
+end entity;
 architecture test of log_diagnostics_tb is
   constant CAN_TICK : time := 156666 ps;
   constant CAN_BIT : time := CAN_TICK*8;
@@ -12,6 +14,12 @@ architecture test of log_diagnostics_tb is
   signal src_clk, dst_clk : std_ulogic := '0';
   signal rst : std_ulogic := '1';
   signal stats : std_ulogic_vector(383 downto 0);
+  signal flags : std_ulogic_vector(7 downto 0) := (others => '0');
+  function frames_per_period return positive is
+  begin
+    if EXTENDED then return 11; end if;
+    return 9;
+  end function;
   signal diag_valid, diag_ready, disabled_valid : std_ulogic;
   signal diag_data, disabled_data : std_ulogic_vector(78 downto 0);
   signal drops, stale : std_ulogic_vector(31 downto 0);
@@ -33,8 +41,9 @@ begin
   can_bus <= can_tx and peer_ack;
   a_data <= std_ulogic_vector(to_unsigned(16#321#,11)) & "1000" & x"CAFEBABE11223344";
   diag : entity work.flexray_log_can_diagnostics generic map (
-    ENABLED => true, PERIOD_CYCLES => PERIOD, MAX_AGE_CYCLES => 800000)
+    ENABLED => true, PERIOD_CYCLES => PERIOD, MAX_AGE_CYCLES => 800000, EXTENDED_DIAGNOSTICS=>EXTENDED)
   port map (src_clk=>src_clk, dst_clk=>dst_clk, rst=>rst, stats=>stats,
+    event_flags=>flags, event_context=>x"443322119988", health_pages=>(others=>'1'),
     m_valid=>diag_valid, m_ready=>diag_ready, m_data=>diag_data, dropped_full=>drops, dropped_stale=>stale);
   disabled : entity work.flexray_log_can_diagnostics generic map (PERIOD_CYCLES=>PERIOD)
   port map (src_clk=>src_clk, dst_clk=>dst_clk, rst=>rst, stats=>stats,
@@ -65,10 +74,27 @@ begin
         if valid='1' and ready='1' then
           expected.id<=data(78 downto 68); expected.len<=data(67 downto 64); expected.dat<=data(63 downto 0);
           if unsigned(data(78 downto 68))=16#1FA# then
-            p:=diagnostic_frames mod 9; seq:=diagnostic_frames/9;
+            p:=diagnostic_frames mod frames_per_period; seq:=diagnostic_frames/frames_per_period;
             if p=8 then
               assert data(67 downto 64)="1000" and data(63 downto 0)=x"2F01010003000000"
                 report "Firmware identity ID/DLC/version/build byte order mismatch" severity failure;
+            elsif p>=9 then
+              assert unsigned(data(55 downto 48))=seq severity failure;
+              if seq=0 then
+                if p=9 then
+                  assert data(63 downto 56)=x"28" and data(15 downto 0)=x"0003"
+                    report "First simultaneous event overwritten" severity failure;
+                else
+                  assert data(63 downto 0)=x"2900889911223344" severity failure;
+                end if;
+              elsif seq<3 then
+                assert unsigned(data(63 downto 56))=16#2A#+(seq-1)*2+p-9 and
+                  data(47 downto 0)=x"FFFFFFFFFFFF" severity failure;
+              else
+                assert data(63 downto 56)=x"2E" severity failure;
+                if p=9 then assert data(47 downto 0)=x"040000000000" severity failure;
+                else assert data(47 downto 0)=x"010000000100" severity failure; end if;
+              end if;
             else
             assert data(67 downto 64)="1000" and unsigned(data(63 downto 56))=16#20#+p and
               unsigned(data(55 downto 48))=seq report "Diagnostic ID/DLC/page/sequence mismatch" severity failure;
@@ -116,12 +142,25 @@ begin
       loop wait until rising_edge(dst_clk); exit when a_ready='1'; end loop;
     end loop;
     a_valid<='0';
-    wait until wire_frames=20; wait for 20 us;
-    assert diagnostic_frames=18 and other_frames=2 and unsigned(drops)=0 and unsigned(stale)=0 severity failure;
+    if EXTENDED then wait until wire_frames=46;
+    else wait until wire_frames=20; end if;
+    wait for 20 us;
+    assert diagnostic_frames=wire_frames-2 and other_frames=2 and unsigned(drops)=0 and unsigned(stale)=0 severity failure;
     report "TEST_PASS diagnostic_coherent_pages_firmware_identity_mux_and_can_wire";
     rst<='1'; wait for 2 us;
     assert valid='0' and diag_valid='0' severity failure;
     report "TEST_SUMMARY log_diagnostics failures=0"; finish;
   end process;
-  process begin wait for 12 ms; report "TEST_TIMEOUT log_diagnostics" severity failure; end process;
+  process begin
+    wait until rst='0'; wait until falling_edge(src_clk); flags<=x"03";
+    wait until falling_edge(src_clk); flags<=x"80";
+    wait until falling_edge(src_clk); flags<=x"00"; wait;
+  end process;
+  process begin wait for 15 ms; report "TEST_TIMEOUT log_diagnostics" severity failure; end process;
+end architecture;
+
+entity log_diagnostics_extended_tb is end entity;
+architecture test of log_diagnostics_extended_tb is
+begin
+  suite : entity work.log_diagnostics_tb generic map (EXTENDED => true);
 end architecture;
