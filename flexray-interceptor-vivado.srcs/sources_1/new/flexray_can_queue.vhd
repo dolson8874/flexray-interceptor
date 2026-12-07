@@ -83,7 +83,7 @@ begin
 
   -- Timestamp delivery can lag FIFO delivery by a few destination cycles.
   -- A negative modular difference means 'not yet aged', not 'very old'.
-  process(all)
+  process(synced_time, fifo_out)
     variable age : unsigned(31 downto 0);
   begin
     age := unsigned(synced_time) - unsigned(fifo_out(110 downto 79));
