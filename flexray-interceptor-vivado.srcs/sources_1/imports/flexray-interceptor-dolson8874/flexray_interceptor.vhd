@@ -27,7 +27,8 @@ entity flexray_interceptor is
     log_stats : out std_ulogic_vector(383 downto 0);
     spi_byte_done : in std_ulogic := '0';
     cruise_hud_sample : out std_ulogic_vector(17 downto 0);
-    diag_original_stats : out std_ulogic_vector(47 downto 0)
+    diag_original_stats : out std_ulogic_vector(47 downto 0);
+    diag_link : out std_ulogic_vector(8 downto 0) := (others => '0')
   );
 end entity flexray_interceptor;
 
@@ -369,6 +370,19 @@ begin
 
     end if;
 
+  end process;
+
+  -- Registered observation taps only; forwarding retains its original equations.
+  observe_link : process(clk, rst)
+  begin
+    if rst = '1' then diag_link <= (others => '0');
+    elsif rising_edge(clk) then
+      diag_link(8) <= '1'; diag_link(7) <= ready_original;
+      diag_link(6) <= override;
+      if tx_1_delayed /= b"11111111" then diag_link(5) <= '1'; else diag_link(5) <= '0'; end if;
+      if rx_1 = '0' and tx_1_delayed = b"11111111" then diag_link(4) <= '0'; else diag_link(4) <= '1'; end if;
+      diag_link(3 downto 0) <= s_tx_1 & s_tx_0 & rx_1 & rx_0;
+    end if;
   end process;
 
   intercept : process (clk, rst)

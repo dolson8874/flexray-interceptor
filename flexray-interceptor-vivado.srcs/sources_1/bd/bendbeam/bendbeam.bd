@@ -736,8 +736,8 @@
       "flexray_interceptor_0": {
         "vlnv": "xilinx.com:module_ref:flexray_interceptor:1.0",
         "ip_revision": "1",
-        "xci_name": "bendbeam_flexray_interceptor_0_1",
-        "xci_path": "ip\\bendbeam_flexray_interceptor_0_1\\bendbeam_flexray_interceptor_0_1.xci",
+        "xci_name": "bendbeam_flexray_interceptor_0_2",
+        "xci_path": "ip\\bendbeam_flexray_interceptor_0_2\\bendbeam_flexray_interceptor_0_2.xci",
         "inst_hier_path": "flexray_interceptor_0",
         "reference_info": {
           "ref_type": "hdl",
@@ -843,6 +843,11 @@
           "diag_original_stats": {
             "direction": "O",
             "left": "47",
+            "right": "0"
+          },
+          "diag_link": {
+            "direction": "O",
+            "left": "8",
             "right": "0"
           }
         }
@@ -1059,8 +1064,8 @@
       "flexray_torque_inter_0": {
         "vlnv": "xilinx.com:module_ref:flexray_torque_intercept:1.0",
         "ip_revision": "1",
-        "xci_name": "bendbeam_flexray_torque_inter_0_1",
-        "xci_path": "ip\\bendbeam_flexray_torque_inter_0_1\\bendbeam_flexray_torque_inter_0_1.xci",
+        "xci_name": "bendbeam_flexray_torque_inter_0_2",
+        "xci_path": "ip\\bendbeam_flexray_torque_inter_0_2\\bendbeam_flexray_torque_inter_0_2.xci",
         "inst_hier_path": "flexray_torque_inter_0",
         "reference_info": {
           "ref_type": "hdl",
@@ -1133,6 +1138,11 @@
           "diag_event_context": {
             "direction": "O",
             "left": "47",
+            "right": "0"
+          },
+          "diag_link": {
+            "direction": "I",
+            "left": "8",
             "right": "0"
           }
         }
@@ -1465,6 +1475,12 @@
           "flexray_log_can_diagnostics_0/rst",
           "can_telemetry_mux_0/rst",
           "flexray_torque_inter_0/rst"
+        ]
+      },
+      "flexray_interceptor_0_diag_link": {
+        "ports": [
+          "flexray_interceptor_0/diag_link",
+          "flexray_torque_inter_0/diag_link"
         ]
       }
     }

@@ -601,3 +601,30 @@ concurrent arrival/dispatch, CRC-valid completion after mid-frame revocation,
 and fresh-command capture after reacquisition. The integration suite also checks corrupt-HUD
 health rejection/recovery and an expired CAN watchdog across warm reset.
 
+## Build 6 first-loss receive evidence
+
+The optional general FlexRay-to-CAN collector remains off. Existing diagnostics
+and cruise CAN remain enabled. Firmware identity stays **1.1.0 build 6** at the
+user's request; use page `0x32`/tag `0xA6`, record magic `0x36524301`, and the
+distributed image SHA-256 to distinguish this observation extension.
+
+The first synchronization loss freezes receiver-stage counters, failed/aborted
+frame context, sixteen attempted-frame summaries, sample/pulse/edge statistics
+and opposite-TX/echo-guard correlation. The receive/control/forwarding decisions
+have no feedback from this observer. Later losses still use existing totals and
+events; the detailed first capture persists until reset.
+
+See [the field map and interpretation limits](docs/can1-root-cause-build6.md).
+CAN traffic stays at the existing maximum eleven diagnostic frames per second.
+The detailed 64-word record takes about 128 seconds per uninterrupted pass;
+record for at least three minutes after the fault. The offline decoder exports
+partial words and verifies a whole-record CRC32 before decoding full histories.
+Run `tests/run_root_cause_tests.ps1` for receiver/transport and decoder fault
+tests; it is included in `tests/run_all.ps1`.
+
+For implementation with temporary setup margin, set `FPGA_SETUP_MARGIN_NS`
+to `0.350` when invoking `scripts/verify_design.tcl`. This optional recipe
+requires no pre-existing explicit clock uncertainty, uses Explore placement and
+routing, and restores the original zero explicit uncertainty before final
+timing reports and checkpoint creation. It does not change the source XDC.
+

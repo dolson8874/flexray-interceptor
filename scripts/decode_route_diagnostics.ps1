@@ -15,12 +15,90 @@ $lastReportPeriod = @{}
 $seenRetained = @{}
 $events = [System.Collections.Generic.List[object]]::new()
 $healthMetrics = [System.Collections.Generic.List[object]]::new()
+$rootPending = @{}
+$rootWords = [System.Collections.Generic.List[object]]::new()
+$rootCaptures = [System.Collections.Generic.List[object]]::new()
+$rootHistory = [System.Collections.Generic.List[object]]::new()
+function Get-RootCrc32([uint32[]]$Values) {
+    $crc = [uint32]::MaxValue
+    for ($word = 0; $word -lt 63; $word++) {
+        for ($bit = 0; $bit -lt 32; $bit++) {
+            $feedback = ($crc -bxor ($Values[$word] -shr $bit)) -band 1
+            $crc = $crc -shr 1
+            if ($feedback) { $crc = [uint32]($crc -bxor [uint32]3988292384) }
+        }
+    }
+    return [uint32]($crc -bxor [uint32]::MaxValue)
+}
+function Get-RootAgeUs([uint32]$NowTick, [uint32]$PriorTick) {
+    return (([int64]$NowTick - [int64]$PriorTick + 4294967296L) % 4294967296L) / 80.0
+}
 $invalid = 0
 foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
     if ([int]$row.length -ne 8 -or $row.data_hex -notmatch '\A[0-9a-fA-F]{16}\z') { $invalid++; continue }
     $bytes = [byte[]]::new(8)
     for ($index = 0; $index -lt 8; $index++) { $bytes[$index] = [Convert]::ToByte($row.data_hex.Substring($index*2,2),16) }
     $time = [double]::Parse($row.time_s,[Globalization.CultureInfo]::InvariantCulture)
+    if ($bytes[0] -eq 0x32) {
+        $source = [int]$row.source
+        $index = [int]$bytes[6]
+        $value = [BitConverter]::ToUInt32($bytes,2)
+        $rootRow = [pscustomobject]@{time_s=$time;source=$source;index=$index;value=$value;
+            snapshot_seq=$bytes[1];format=$bytes[7];status='partial'}
+        $rootWords.Add($rootRow)
+        if ($bytes[7] -ne 0xA6 -or $index -gt 63) { $invalid++;$rootRow.status='invalid_format';continue }
+        if ($index -eq 0) { $rootPending[$source]=@{next=0;time=$time;words=[uint32[]]::new(64)} }
+        if (!$rootPending.ContainsKey($source)) { continue }
+        $assembly = $rootPending[$source]
+        if ($time - $assembly.time -gt 300 -or $time - $assembly.time -lt 0) {
+            $rootPending.Remove($source);$rootRow.status='timeout';continue
+        }
+        if ($index -eq $assembly.next-1 -and $assembly.words[$index] -eq $value) { $rootRow.status='duplicate';continue }
+        if ($index -ne $assembly.next) { $rootPending.Remove($source);$rootRow.status='gap';continue }
+        $assembly.words[$index]=$value;$assembly.next++
+        if ($index -eq 63) {
+            $v=$assembly.words
+            $crcOk=(Get-RootCrc32 $v) -eq $v[63]
+            $schemaOk=$v[0] -eq 911360769 # 0x36524301
+            $rootRow.status=if ($crcOk -and $schemaOk) { 'complete' } else { 'crc_or_schema_failure' }
+            $capture = [pscustomobject]@{time_s=$assembly.time;received_s=$time;source=$source;
+                observed_boot_epoch=[int]$bootEpoch[$source];crc_valid=$crcOk;schema_valid=$schemaOk;
+                loss_tick_80mhz=$v[1];loss_tick_100us=$v[2];loss_flags=(($v[7] -shr 16) -band 31);
+                last_reference_age_us=(Get-RootAgeUs $v[1] $v[3]);last_input_edge_age_us=(Get-RootAgeUs $v[1] $v[4]);
+                last_frame_age_us=(Get-RootAgeUs $v[1] $v[5]);
+                first_noneligible_kind=(($v[13] -shr 24) -band 15);last_noneligible_kind=(($v[15] -shr 24) -band 15);
+                last_state=($v[8] -band 15);last_real_bit=(($v[8] -shr 4) -band 4095);
+                last_data_bit=(($v[8] -shr 16) -band 2047);last_tick=(($v[8] -shr 27) -band 7);
+                last_idle_bits=($v[9] -shr 27);expected_payload_bits=(($v[9] -shr 16) -band 2047);
+                last_actual_bits=($v[9] -band 65535);frame_crc_xor=($v[10] -band 16777215);
+                header_crc_xor=($v[11] -band 2047);header_crc_ok=[bool]($v[11] -band 2048);
+                frame_valid=[bool]($v[11] -band 4096);incomplete=[bool]($v[11] -band 8192);
+                noneligible_since_reference=($v[11] -shr 16);starts_since_reference=($v[23] -shr 16);
+                tx_overlap_count=($v[21] -band 65535);guard_overlap_count=($v[21] -shr 16);
+                sample_disagreements=($v[22] -band 65535);min_pulse_clocks=(($v[22] -shr 16) -band 255);
+                short_pulses=($v[23] -band 65535);link_taps_valid=[bool]($v[62] -band 512);
+                source5_seen=[bool]($v[62] -band 1024);opposite_tx_seen=[bool]($v[62] -band 2048);
+                last_source5_age_clocks=($v[29] -band 65535);frame_min_tx_edge_delta_clocks=($v[29] -shr 16);
+                raw_link=($v[28] -band 511);raw_marker=(($v[28] -shr 9) -band 255);
+                window_flags=($v[62] -shr 24);history_entries=($v[62] -band 31);
+                record_hex=($v | ForEach-Object { '{0:X8}' -f $_ }) -join ' '}
+            $rootCaptures.Add($capture)
+            if ($crcOk -and $schemaOk) {
+                $count=[Math]::Min(16,($v[62] -band 31));$head=($v[7] -shr 24) -band 15
+                for ($h=0;$h -lt $count;$h++) {
+                    $slot=if ($count -eq 16) { ($head+$h)%16 } else { $h }
+                    $tick=$v[30+2*$slot];$info=$v[31+2*$slot]
+                    $rootHistory.Add([pscustomobject]@{capture_time_s=$assembly.time;source=$source;order=$h;
+                        age_to_loss_us=(Get-RootAgeUs $v[1] $tick);tick_80mhz=$tick;kind=(($info -shr 24) -band 15);
+                        header_trusted=[bool]($info -band 268435456);frame_valid=[bool]($info -band 536870912);
+                        raw_id=($info -band 2047);raw_cycle=(($info -shr 11) -band 63);raw_words=(($info -shr 17) -band 127);
+                        marker_60=[bool]($info -band 1073741824);phase_zero=[bool]($info -band 2147483648L)})
+                }
+            }
+            $rootPending.Remove($source)
+        }
+        continue
+    }
     if ($bytes[0] -eq 0x2F) {
         $eventPending.Remove([int]$row.source)
         $identities.Add([pscustomobject]@{time_s=$time;source=[int]$row.source;firmware=('{0}.{1}.{2}' -f $bytes[1],$bytes[2],$bytes[3]);build_id=[BitConverter]::ToUInt32($bytes,4)})
@@ -70,6 +148,7 @@ foreach ($row in (Import-Csv (Join-Path $Results 'diagnostics.csv'))) {
                 $entry.report_period=[BitConverter]::ToUInt32($bytes,2)
                 if ($lastReportPeriod.ContainsKey($entry.source) -and $entry.report_period -lt $lastReportPeriod[$entry.source]) {
                     $bootEpoch[$entry.source] = [int]$bootEpoch[$entry.source] + 1
+                    $rootPending.Remove($entry.source)
                 }
                 $lastReportPeriod[$entry.source] = $entry.report_period
             }
@@ -168,6 +247,9 @@ foreach ($row in $extensions) {
             snapshot_seq=$row.snapshot_seq;metric=$name;value=$metrics[$name]})
     }
 }
+$rootWords | Export-Csv (Join-Path $Results 'root_words.csv') -NoTypeInformation
+$rootCaptures | Export-Csv (Join-Path $Results 'root_captures.csv') -NoTypeInformation
+$rootHistory | Export-Csv (Join-Path $Results 'root_history.csv') -NoTypeInformation
 $extensions | Export-Csv (Join-Path $Results 'extended_diagnostics.csv') -NoTypeInformation
 $events | Export-Csv (Join-Path $Results 'diagnostic_events.csv') -NoTypeInformation
 $healthMetrics | Export-Csv (Join-Path $Results 'diagnostic_health.csv') -NoTypeInformation

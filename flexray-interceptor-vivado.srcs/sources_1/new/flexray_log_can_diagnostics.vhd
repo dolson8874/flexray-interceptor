@@ -62,6 +62,11 @@ architecture rtl of flexray_log_can_diagnostics is
   type count32_array is array (0 to 4) of std_ulogic_vector(31 downto 0);
   signal rx_counts : count32_array;
   signal health_slot : natural range 0 to 7 := 0;
+  type root_words_t is array (0 to 63) of std_ulogic_vector(31 downto 0);
+  signal root_words : root_words_t := (others => (others => '0'));
+  signal root_seen : std_ulogic_vector(63 downto 0) := (others => '0');
+  signal extra_root : boolean := false;
+  signal root_cursor : natural range 0 to 31 := 0;
   signal health_bank, sampled_bank : natural range 0 to 2 := 0;
   type event_queue is array (0 to EVENT_QUEUE_DEPTH-1) of page_pair;
   signal event_records : event_queue;
@@ -184,6 +189,8 @@ begin
       first_valid <= false; recovered <= false;
       first_recovery_tick <= (others => '0');
       first_repeat <= 0; health_slot <= 0;
+      root_words <= (others => (others => '0')); root_seen <= (others => '0');
+      extra_root <= false; root_cursor <= 0;
       sync_counts <= (others => (others => '0'));
       rx_counts <= (others => (others => '0'));
     elsif rising_edge(src_clk) then
@@ -214,6 +221,9 @@ begin
             rx_bank := to_integer(unsigned(event_context(39 downto 32)));
             if event_context(47 downto 40) = x"00" and rx_bank <= 4 then
               rx_counts(rx_bank) <= event_context(31 downto 0);
+            elsif event_context(47 downto 40) = x"A6" and rx_bank <= 63 then
+              root_words(rx_bank) <= event_context(31 downto 0);
+              root_seen(rx_bank) <= '1';
             end if;
           end if;
           -- First loss has a dedicated record. Acquire events are counted before the queue.
@@ -232,14 +242,22 @@ begin
             if health_timer = HEALTH_INTERVAL-1 then health_timer <= 0;
             else health_timer <= health_timer+1; end if;
             report_first := OBSERVATION_INPUTS and first_valid and first_repeat = 0 and
-              health_timer /= HEALTH_INTERVAL-1;
+              health_timer /= HEALTH_INTERVAL-1 and not
+              (health_timer = 1 and root_seen = (root_seen'range => '1'));
             if report_first then first_repeat <= 7;
             elsif first_repeat /= 0 then first_repeat <= first_repeat-1; end if;
-            dequeue := queued /= 0 and health_timer /= HEALTH_INTERVAL-1 and not report_first;
+            dequeue := queued /= 0 and health_timer /= HEALTH_INTERVAL-1 and not report_first and
+              not (OBSERVATION_INPUTS and health_timer = 1 and root_seen = (root_seen'range => '1'));
+            extra_root <= false;
             extra_event <= dequeue;
             extra_first <= report_first;
             if report_first then
               extra_payload <= first_loss;
+            elsif OBSERVATION_INPUTS and health_timer = 1 and root_seen = (root_seen'range => '1') then
+              extra_root <= true;
+              extra_payload(0) <= x"A6" & std_ulogic_vector(to_unsigned(root_cursor*2,8)) & root_words(root_cursor*2);
+              extra_payload(1) <= x"A6" & std_ulogic_vector(to_unsigned(root_cursor*2+1,8)) & root_words(root_cursor*2+1);
+              root_cursor <= (root_cursor+1) mod 32;
             elsif OBSERVATION_INPUTS and health_timer = HEALTH_INTERVAL-1 then
               sampled_bank <= 2;
               case health_slot is
@@ -330,7 +348,9 @@ begin
               end if;
             end loop;
           elsif page >= 9 then
-            if extra_first then
+            if extra_root then
+              frame.data(0) <= x"32";
+            elsif extra_first then
               frame.data(0) <= std_logic_vector(to_unsigned(16#30#+page-9, 8));
             elsif extra_event then
               frame.data(0) <= std_logic_vector(to_unsigned(16#28#+page-9, 8));

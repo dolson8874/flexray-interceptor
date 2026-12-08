@@ -66,10 +66,11 @@ proc refresh_logging_reference {name reference} {
 if {[llength [get_bd_pins -quiet joystick_decoder_0/diag_event]] == 0} {
   refresh_logging_reference joystick_decoder_0 joystick_decoder
 }
-if {[llength [get_bd_pins -quiet flexray_torque_inter_0/diag_event_flags]] == 0} {
+if {[llength [get_bd_pins -quiet flexray_torque_inter_0/diag_link]] == 0} {
   refresh_logging_reference flexray_torque_inter_0 flexray_torque_intercept
 }
-if {[llength [get_bd_pins -quiet flexray_interceptor_0/cruise_hud_sample]] == 0 ||
+if {[llength [get_bd_pins -quiet flexray_interceptor_0/diag_link]] == 0 ||
+    [llength [get_bd_pins -quiet flexray_interceptor_0/cruise_hud_sample]] == 0 ||
     [llength [get_bd_pins -quiet flexray_interceptor_0/log_stats]] == 0 ||
     [llength [get_bd_pins -quiet flexray_interceptor_0/diag_original_stats]] == 0 ||
     [get_property LEFT [get_bd_pins flexray_interceptor_0/log_stats]] != 383} {
@@ -81,6 +82,9 @@ if {[llength [get_bd_cells -quiet flexray_log_can_diagnostics_0]] &&
   refresh_logging_reference flexray_log_can_diagnostics_0 flexray_log_can_diagnostics
 }
 puts "REFRESH_MODULE_DONE"
+if {[llength [get_bd_nets -quiet -of_objects [get_bd_pins flexray_torque_inter_0/diag_link]]] == 0} {
+  connect_bd_net [get_bd_pins flexray_interceptor_0/diag_link] [get_bd_pins flexray_torque_inter_0/diag_link]
+}
 if {[llength [get_bd_nets -quiet -of_objects [get_bd_pins flexray_interceptor_0/spi_byte_done]]] == 0} {
   connect_bd_net [get_bd_pins SPI_SLAVE_0/DOUT_VLD] [get_bd_pins flexray_interceptor_0/spi_byte_done]
 }
@@ -185,10 +189,31 @@ puts "LOG_FIFO_RAM_RESULT dadc=[llength $dadc_rams] bcm=[llength $bcm_rams] orig
 read_xdc [file join $repo flexray-interceptor-vivado.srcs constrs_1 new control_snapshot_cdc.xdc]
 read_xdc [file join $repo flexray-interceptor-vivado.srcs constrs_1 new spi_cdc.xdc]
 if {$mode ne "report-only"} { write_checkpoint -force [file join $build synthesized.dcp] }
-opt_design
-place_design
-phys_opt_design
-route_design
+if {[info exists ::env(FPGA_SETUP_MARGIN_NS)]} {
+  if {![string is double -strict $::env(FPGA_SETUP_MARGIN_NS)] || $::env(FPGA_SETUP_MARGIN_NS) < 0} {
+    error "FPGA_SETUP_MARGIN_NS must be a nonnegative number"
+  }
+  # This recipe adds temporary margin only when the source has no explicit
+  # uncertainty. Never silently replace an existing uncertainty constraint.
+  set original_timing_file [file join $build original_timing.xdc]
+  write_xdc -type timing -force $original_timing_file
+  set channel [open $original_timing_file r]; set original_timing [read $channel]; close $channel
+  if {[regexp -line {^set_clock_uncertainty} $original_timing]} {
+    error "Preserve the existing clock uncertainty before selecting this margin recipe"
+  }
+  set margin_clock [get_clocks -of_objects [get_pins bendbeam_i/clk_wiz_0/inst/mmcm_adv_inst/CLKOUT0]]
+  set_clock_uncertainty -setup $::env(FPGA_SETUP_MARGIN_NS) $margin_clock
+  opt_design -directive Explore
+  place_design -directive Explore
+  phys_opt_design -directive AggressiveFanoutOpt
+  route_design -directive Explore
+  set_clock_uncertainty -setup 0.0 $margin_clock
+} else {
+  opt_design
+  place_design
+  phys_opt_design
+  route_design
+}
 report_timing_summary -max_paths 10 -report_unconstrained -file [file join $build timing_summary.rpt]
 report_bus_skew -file [file join $build bus_skew.rpt]
 set skew_file [open [file join $build bus_skew.rpt] r]

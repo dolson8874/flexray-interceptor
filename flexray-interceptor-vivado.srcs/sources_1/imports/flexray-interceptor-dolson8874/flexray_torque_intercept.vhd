@@ -16,7 +16,9 @@ entity flexray_torque_intercept is
     override   : out std_ulogic;
     sync_debug : out std_ulogic;
     diag_event_flags : out std_ulogic_vector(7 downto 0);
-    diag_event_context : out std_ulogic_vector(47 downto 0));
+    diag_event_context : out std_ulogic_vector(47 downto 0);
+    -- Observation only: registered bridge taps; bit 8 marks a connected source.
+    diag_link : in std_ulogic_vector(8 downto 0) := (others => '0'));
 end entity flexray_torque_intercept;
 
 architecture syn of flexray_torque_intercept is
@@ -95,6 +97,12 @@ architecture syn of flexray_torque_intercept is
   signal rx_counts : rx_counts_t;
   signal rx_count_bank : natural range 0 to 4 := 0;
   signal previous_decode_state : state_type := IDLE;
+  type root_words_t is array (0 to 63) of std_ulogic_vector(31 downto 0);
+  signal root_words : root_words_t := (others => (others => '0'));
+  signal root_ready : boolean := false;
+  signal root_bank : natural range 0 to 68 := 0;
+  signal root_bus : std_ulogic_vector(47 downto 0) := (others => '0');
+
   
   constant TEST_LCA : boolean := false;
   -- D00:9   :0x7   
@@ -124,8 +132,7 @@ begin
     x"20" when diag_prior_sync = '0' and in_sync = '1' else
     (others => '0');
   diag_event_context <= diag_context when diag_prior_sync /= in_sync else
-    x"00" & std_ulogic_vector(to_unsigned(rx_count_bank, 8)) &
-    std_ulogic_vector(rx_counts(rx_count_bank));
+    root_bus;
 
   -- The idle diagnostic bus rotates persistent counters without competing with events.
   observe_receive : process(clk, rst)
@@ -160,6 +167,238 @@ begin
     end if;
   end process;
   
+  -- Diagnostics never feed the receiver, synchronization or transmit decisions.
+  -- Frozen first-loss record: 64 LE words; reflected CRC32 in word 63.
+  observe_root_cause : process(clk, rst)
+    type counts_t is array (0 to 11) of unsigned(15 downto 0);
+    type bins_t is array (0 to 15) of unsigned(7 downto 0);
+    type history_t is array (0 to 15) of std_ulogic_vector(63 downto 0);
+    variable counts : counts_t := (others => (others => '0'));
+    variable bins : bins_t := (others => (others => '0'));
+    variable history : history_t := (others => (others => '0'));
+    variable head : natural range 0 to 15 := 0;
+    variable entries : natural range 0 to 16 := 0;
+    variable prior_state : state_type := IDLE;
+    variable prior_rx, prior_tx : std_ulogic := '1';
+    variable prior_source5 : std_ulogic := '0';
+    variable last_source5 : unsigned(31 downto 0) := (others => '0');
+    variable frame_tx_min : unsigned(15 downto 0) := (others => '1');
+    variable frame_guard_seen : boolean := false;
+    variable tx_seen, source5_seen : boolean := false;
+    variable clocks, last_edge, last_tx, last_good, last_frame : unsigned(31 downto 0) := (others => '0');
+    variable coarse : unsigned(31 downto 0) := (others => '0');
+    variable divider : natural range 0 to 7999 := 0;
+    variable pulse_width : unsigned(7 downto 0) := (others => '1');
+    variable min_width : unsigned(7 downto 0) := (others => '1');
+    variable votes, short_pulses, tx_bad, guard_bad : unsigned(15 downto 0) := (others => '0');
+    variable first_bad_tick, first_bad_info, last_bad_tick, last_bad_info : std_ulogic_vector(31 downto 0) := (others => '0');
+    variable first_bad_valid : boolean := false;
+    variable window_flags : std_ulogic_vector(7 downto 0) := (others => '0');
+    variable last_position, last_lengths, last_crc, last_header : std_ulogic_vector(31 downto 0) := (others => '0');
+    variable info, position : std_ulogic_vector(31 downto 0);
+    variable bad, record_frame, eligible, good, header_ok : boolean;
+    variable kind : natural range 0 to 15;
+    variable frozen, sealing : boolean := false;
+    variable root_crc : unsigned(31 downto 0) := (others => '1');
+    variable crc_word : natural range 0 to 62 := 0;
+    variable crc_bit : natural range 0 to 31 := 0;
+    variable tx_age : unsigned(31 downto 0);
+    variable tx_age16 : unsigned(15 downto 0);
+    function inc(v : unsigned) return unsigned is
+    begin
+      if v = (v'range => '1') then return v; end if;
+      return v+1;
+    end function;
+  begin
+    if rst = '1' then
+      counts := (others => (others => '0')); bins := (others => (others => '0'));
+      history := (others => (others => '0')); head := 0; entries := 0;
+      prior_state := IDLE; prior_rx := '1'; prior_tx := '1';
+      prior_source5 := '0'; last_source5 := (others => '0');
+      frame_tx_min := (others => '1'); frame_guard_seen := false;
+      tx_seen := false; source5_seen := false;
+      clocks := (others => '0'); coarse := (others => '0'); divider := 0;
+      last_edge := (others => '0'); last_tx := (others => '0');
+      last_good := (others => '0'); last_frame := (others => '0');
+      pulse_width := (others => '1'); min_width := (others => '1');
+      votes := (others => '0'); short_pulses := (others => '0');
+      tx_bad := (others => '0'); guard_bad := (others => '0');
+      first_bad_tick := (others => '0'); first_bad_info := (others => '0');
+      last_bad_tick := (others => '0'); last_bad_info := (others => '0'); first_bad_valid := false;
+      last_position := (others => '0'); last_lengths := (others => '0');
+      last_crc := (others => '0'); last_header := (others => '0');
+      window_flags := (others => '0');
+      frozen := false; sealing := false; root_crc := (others => '1'); crc_word := 0; crc_bit := 0;
+      root_words <= (others => (others => '0')); root_ready <= false;
+      root_bank <= 0; root_bus <= (others => '0');
+    elsif rising_edge(clk) then
+      clocks := clocks+1;
+      if divider = 7999 then divider := 0; coarse := coarse+1;
+      else divider := divider+1; end if;
+      -- Registered, complete idle-bus words; events retain the existing priority.
+      if root_bank < 5 then
+        root_bus <= x"00" & std_ulogic_vector(to_unsigned(root_bank,8)) & std_ulogic_vector(rx_counts(root_bank));
+      else
+        root_bus <= x"A6" & std_ulogic_vector(to_unsigned(root_bank-5,8)) & root_words(root_bank-5);
+      end if;
+      if root_ready then root_bank <= (root_bank+1) mod 69;
+      else root_bank <= (root_bank+1) mod 5; end if;
+      if sealing then
+        if (root_crc(0) xor root_words(crc_word)(crc_bit)) = '1' then
+          root_crc := shift_right(root_crc,1) xor x"EDB88320";
+        else root_crc := shift_right(root_crc,1); end if;
+        if crc_bit = 31 then
+          crc_bit := 0;
+          if crc_word = 62 then
+            root_words(63) <= std_ulogic_vector(not root_crc); sealing := false; root_ready <= true;
+          else crc_word := crc_word+1; end if;
+        else crc_bit := crc_bit+1; end if;
+      end if;
+      if not frozen then
+        if diag_link(8) = '1' and diag_link(3) /= prior_tx then last_tx := clocks; tx_seen := true; end if;
+        if diag_link(8) = '1' and diag_link(7) = '1' and prior_source5 = '0' then last_source5 := clocks; source5_seen := true; end if;
+        prior_tx := diag_link(3);
+        prior_source5 := diag_link(7);
+        pulse_width := inc(pulse_width);
+        if rx /= prior_rx then
+          last_edge := clocks;
+          if state >= HEADER and state <= CRC then
+            if diag_link(8) = '1' then
+              tx_age := clocks-last_tx;
+              if tx_seen and tx_age < resize(frame_tx_min,32) then frame_tx_min := tx_age(15 downto 0); end if;
+              if diag_link(5) = '1' then frame_guard_seen := true; end if;
+            end if;
+            if pulse_width < min_width then min_width := pulse_width; end if;
+            if pulse_width < 8 then short_pulses := inc(short_pulses); end if;
+            if rx = '1' then bins(tick_counter) := inc(bins(tick_counter));
+            else bins(8+tick_counter) := inc(bins(8+tick_counter)); end if;
+          end if;
+          pulse_width := (others => '0');
+        end if;
+        prior_rx := rx;
+        if tick_counter = 3 and state >= HEADER and state <= CRC and
+           not (rx = rx_prev and rx_prev = rx_prev2) then votes := inc(votes); end if;
+        if state = TSS and prior_state = IDLE then counts(0) := inc(counts(0)); counts(10) := inc(counts(10)); window_flags(0) := '1'; end if;
+        if state = HEADER and prior_state = TSS then
+          counts(1) := inc(counts(1)); bins := (others => (others => '0'));
+          frame_tx_min := (others => '1'); frame_guard_seen := false;
+          votes := (others => '0'); short_pulses := (others => '0'); min_width := (others => '1');
+        end if;
+        if state = PAYLOAD and prior_state = HEADER then counts(2) := inc(counts(2)); end if;
+        bad := false; record_frame := false; good := false; eligible := false; kind := 0;
+        header_ok := decode_msg.header_crc = computed_hdr_crc;
+        if frame_checked = '1' then
+          record_frame := true; counts(3) := inc(counts(3)); last_frame := clocks; window_flags(1) := '1';
+          bad := not header_ok or decode_msg.crc /= computed_crc;
+          if bad then counts(5) := inc(counts(5)); end if;
+          if not header_ok then window_flags(2) := '1'; end if;
+          if decode_msg.crc /= computed_crc then window_flags(3) := '1'; end if;
+          if decode_msg.frame_id = "00000011111" then
+            counts(6) := inc(counts(6));
+            if frame_valid = '1' and unsigned(decode_msg.payload_length) >= 13 then
+              if decode_msg.cycle_count(1 downto 0) /= "00" then counts(8) := inc(counts(8)); window_flags(5) := '1'; kind := 8;
+              elsif decode_msg.data(25) /= x"60" then counts(9) := inc(counts(9)); window_flags(6) := '1'; kind := 9;
+              else
+                eligible := true; counts(7) := inc(counts(7));
+                good := (decode_msg.data(15) = x"23" and decode_msg.data(16) = x"28") or
+                  (in_sync = '1' and to_integer(unsigned(decode_msg.data(1)(3 downto 0))) =
+                    (to_integer(unsigned(decode_msg.cycle_count(5 downto 2)))-lkas_diff_counter) mod 16);
+                if not good then bad := true; kind := 4; window_flags(7) := '1'; end if;
+              end if;
+            elsif header_ok and unsigned(decode_msg.payload_length) < 13 then bad := true; kind := 3;
+            end if;
+          end if;
+          if not header_ok then kind := 1;
+          elsif decode_msg.crc /= computed_crc then kind := 2;
+          elsif good then kind := 5;
+          elsif not bad and kind = 0 then kind := 6; end if;
+          last_crc := x"00" & (decode_msg.crc xor computed_crc);
+          last_header := (others => '0');
+          last_header(10 downto 0) := decode_msg.header_crc xor computed_hdr_crc;
+          if header_ok then last_header(11) := '1'; end if;
+          last_header(12) := frame_valid;
+        elsif state = IDLE and prior_state >= TSS and prior_state <= CRC then
+          record_frame := true; bad := true; kind := 7; counts(4) := inc(counts(4)); window_flags(4) := '1';
+          last_frame := clocks;
+          last_crc := (others => '0'); last_header := (others => '0'); last_header(13) := '1';
+          if prior_state >= PAYLOAD then
+            last_header(10 downto 0) := decode_msg.header_crc xor computed_hdr_crc;
+            if header_ok then last_header(11) := '1'; end if;
+          end if;
+        end if;
+        position := (others => '0');
+        position(3 downto 0) := std_ulogic_vector(to_unsigned(state_type'pos(prior_state),4));
+        position(15 downto 4) := std_ulogic_vector(to_unsigned(real_bit_counter,12));
+        position(26 downto 16) := std_ulogic_vector(to_unsigned(data_bit_index,11));
+        position(29 downto 27) := std_ulogic_vector(to_unsigned(tick_counter,3));
+        if record_frame then
+          info := (others => '0');
+          info(10 downto 0) := decode_msg.frame_id;
+          info(16 downto 11) := decode_msg.cycle_count;
+          info(23 downto 17) := decode_msg.payload_length;
+          info(27 downto 24) := std_ulogic_vector(to_unsigned(kind,4));
+          if header_ok and prior_state >= PAYLOAD then info(28) := '1'; end if;
+          if kind /= 7 then info(29) := frame_valid; end if;
+          if decode_msg.data(25) = x"60" then info(30) := '1'; end if;
+          if decode_msg.cycle_count(1 downto 0) = "00" then info(31) := '1'; end if;
+          history(head) := info & std_ulogic_vector(clocks);
+          head := (head+1) mod 16; if entries < 16 then entries := entries+1; end if;
+          last_position := position;
+          last_lengths := std_ulogic_vector(to_unsigned(idle_counter,5)) & std_ulogic_vector(to_unsigned(num_bits,11)) & std_ulogic_vector(to_unsigned(real_bit_counter,16));
+          if bad or kind = 8 or kind = 9 then
+            counts(11) := inc(counts(11));
+            last_bad_tick := std_ulogic_vector(clocks); last_bad_info := info;
+            if not first_bad_valid then
+              first_bad_tick := std_ulogic_vector(clocks); first_bad_info := info; first_bad_valid := true;
+            end if;
+            if diag_link(8) = '1' then
+              if frame_tx_min <= 80 then tx_bad := inc(tx_bad); end if;
+              if frame_guard_seen then guard_bad := inc(guard_bad); end if;
+            end if;
+          end if;
+          if good then
+            last_good := clocks; first_bad_valid := false;
+            counts(10) := (others => '0'); counts(11) := (others => '0'); window_flags := (others => '0');
+            first_bad_tick := (others => '0'); first_bad_info := (others => '0');
+          end if;
+        end if;
+        prior_state := state;
+        if diag_prior_sync = '1' and in_sync = '0' then
+          frozen := true; sealing := true; root_crc := (others => '1'); crc_word := 0; crc_bit := 0;
+          root_words(0) <= x"36524301";
+          root_words(1) <= std_ulogic_vector(clocks); root_words(2) <= std_ulogic_vector(coarse);
+          root_words(3) <= std_ulogic_vector(last_good); root_words(4) <= std_ulogic_vector(last_edge);
+          root_words(5) <= std_ulogic_vector(last_frame);
+          root_words(6) <= diag_context(31 downto 0);
+          root_words(7) <= std_ulogic_vector(to_unsigned(head,8)) & "000" & diag_causes & diag_context(47 downto 32);
+          root_words(8) <= last_position; root_words(9) <= last_lengths;
+          root_words(10) <= last_crc; root_words(11) <= std_ulogic_vector(counts(11)) & last_header(15 downto 0);
+          root_words(12) <= first_bad_tick; root_words(13) <= first_bad_info;
+          root_words(14) <= last_bad_tick; root_words(15) <= last_bad_info;
+          for i in 0 to 4 loop root_words(16+i) <= std_ulogic_vector(counts(2*i+1)) & std_ulogic_vector(counts(2*i)); end loop;
+          root_words(21) <= std_ulogic_vector(guard_bad) & std_ulogic_vector(tx_bad);
+          root_words(22) <= "00000" & rx & rx_prev & rx_prev2 & std_ulogic_vector(min_width) & std_ulogic_vector(votes);
+          root_words(23) <= std_ulogic_vector(counts(10)) & std_ulogic_vector(short_pulses);
+          for i in 0 to 3 loop
+            root_words(24+i) <= std_ulogic_vector(bins(4*i+3)) & std_ulogic_vector(bins(4*i+2)) &
+              std_ulogic_vector(bins(4*i+1)) & std_ulogic_vector(bins(4*i));
+          end loop;
+          root_words(28) <= "00000000000" & std_ulogic_vector(decode_msg.data(1)(3 downto 0)) & std_ulogic_vector(decode_msg.data(25)) & diag_link;
+          tx_age := clocks-last_source5;
+          if not source5_seen or tx_age > 65535 then tx_age16 := (others => '1'); else tx_age16 := tx_age(15 downto 0); end if;
+          root_words(29) <= std_ulogic_vector(frame_tx_min) & std_ulogic_vector(tx_age16);
+          for i in 0 to 15 loop
+            root_words(30+2*i) <= history(i)(31 downto 0);
+            root_words(31+2*i) <= history(i)(63 downto 32);
+          end loop;
+          root_words(62) <= window_flags & x"01" & "000000" & diag_link(8) & '1' & "000" & std_ulogic_vector(to_unsigned(entries,5));
+          if source5_seen then root_words(62)(10) <= '1'; end if;
+          if tx_seen then root_words(62)(11) <= '1'; end if;
+        end if;
+      end if;
+    end if;
+  end process;
+
   sync_joystic : process (clk, rst)
   begin
     if rst = '1' then
