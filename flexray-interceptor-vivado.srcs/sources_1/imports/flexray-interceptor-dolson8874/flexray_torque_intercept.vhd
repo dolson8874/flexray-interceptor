@@ -68,6 +68,8 @@ architecture syn of flexray_torque_intercept is
 
   signal tick_counter : integer range 0 to 7 := 0;
   signal rx_prev      : std_ulogic           := '1';
+  signal rx_prev2 : std_ulogic := '1';
+  signal voted_rx : std_ulogic;
 
   signal bit_counter      : integer range 0 to 9 := 0; -- BSS/byte phase, modulo 10
   signal data_bit_index   : integer range 0 to 2047 := 0; -- valid bits only
@@ -110,6 +112,9 @@ architecture syn of flexray_torque_intercept is
   -- 3B10:22 :0x44,0x55
 begin
 
+  -- The center sample retains its original phase. Its following sample
+  -- completes the vote one clock later for both receive and transmit CRCs.
+  voted_rx <= (rx and rx_prev) or (rx and rx_prev2) or (rx_prev and rx_prev2);
   sync_debug <= not (asl_gray_icon and in_sync);
 
   -- Qualify the observed transition after all assignments for that edge.
@@ -746,11 +751,11 @@ begin
 
       override <= is_overriding;
 
-      -- Sample at 50%
-      if tick_cnt = 3 and is_overriding = '0' and v_real_bit_counter >= 40 then
+      -- Complete the same centered vote used by the receive CRC.
+      if tick_cnt = 4 and is_overriding = '0' and v_real_bit_counter >= 40 then
         -- Update CRC
         if in_bss = '0' and v_real_bit_counter >= 0 and v_real_bit_counter <= 40 + num_bits - 1 then
-          if (rx xor v_computed_crc(23)) = '1' then
+          if (voted_rx xor v_computed_crc(23)) = '1' then
             v_computed_crc := (v_computed_crc(22 downto 0) & '0') xor b"010111010110110111001011";
           else
             v_computed_crc := (v_computed_crc(22 downto 0) & '0');
@@ -771,9 +776,11 @@ begin
       result_cmp := false;
       tick_counter <= 0;
       rx_prev <= '1';
+      rx_prev2 <= '1';
 
     elsif rising_edge(clk) then
       rx_prev <= rx;
+      rx_prev2 <= rx_prev;
 
       result_cmp := (tick_counter = 7) or -- Update tick counter
         (rx = '0' and rx_prev = '1' and state = IDLE) or -- Sync on first falling edge
@@ -816,11 +823,11 @@ begin
 
     elsif rising_edge(clk) then
       frame_checked <= '0'; frame_valid <= '0';
-      if tick_counter = 2 then
+      if tick_counter = 3 then
 
         var_state := state;
 
-        rx_sample := rx;
+        rx_sample := voted_rx;
 
         -- Signal is idle, increase idle counter
         if rx_sample = '1' and idle_counter < 20 then

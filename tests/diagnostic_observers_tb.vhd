@@ -128,7 +128,7 @@ begin
         severity failure;
       case report_data(63 downto 56) is
         when x"2F" =>
-          assert report_data(55 downto 0)=x"01010005000000" and not event_open and not retained_open severity failure;
+          assert report_data(55 downto 0)=x"01010006000000" and not event_open and not retained_open severity failure;
         when x"28" =>
           assert received_events < EXPECTED'length and not event_open severity failure;
           assert report_data(7 downto 0)=EXPECTED(received_events) and
