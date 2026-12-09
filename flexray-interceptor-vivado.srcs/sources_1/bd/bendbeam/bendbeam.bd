@@ -18,10 +18,10 @@
       "joystick_decoder_0": "",
       "flexray_can_telemetry_0": "",
       "control_snapshot_0": "",
-      "flexray_interceptor_0": "",
       "flexray_log_can_diagnostics_0": "",
       "can_telemetry_mux_0": "",
-      "flexray_torque_inter_0": ""
+      "flexray_torque_inter_0": "",
+      "flexray_interceptor_0": ""
     },
     "ports": {
       "CLK12M": {
@@ -461,10 +461,6 @@
               "CLK_DOMAIN": {
                 "value": "/clk_wiz_0_clk_out1",
                 "value_src": "ip_prop"
-              },
-              "ASSOCIATED_RESET": {
-                "value": "rst",
-                "value_src": "constant"
               }
             }
           },
@@ -733,125 +729,6 @@
           }
         }
       },
-      "flexray_interceptor_0": {
-        "vlnv": "xilinx.com:module_ref:flexray_interceptor:1.0",
-        "ip_revision": "1",
-        "xci_name": "bendbeam_flexray_interceptor_0_2",
-        "xci_path": "ip\\bendbeam_flexray_interceptor_0_2\\bendbeam_flexray_interceptor_0_2.xci",
-        "inst_hier_path": "flexray_interceptor_0",
-        "reference_info": {
-          "ref_type": "hdl",
-          "ref_name": "flexray_interceptor",
-          "boundary_crc": "0x0"
-        },
-        "ports": {
-          "clk": {
-            "type": "clk",
-            "direction": "I",
-            "parameters": {
-              "ASSOCIATED_RESET": {
-                "value": "rst",
-                "value_src": "constant"
-              },
-              "FREQ_HZ": {
-                "value": "80000000",
-                "value_src": "ip_prop"
-              },
-              "PHASE": {
-                "value": "0.0",
-                "value_src": "ip_prop"
-              },
-              "CLK_DOMAIN": {
-                "value": "/clk_wiz_0_clk_out1",
-                "value_src": "ip_prop"
-              }
-            }
-          },
-          "rst": {
-            "type": "rst",
-            "direction": "I",
-            "parameters": {
-              "POLARITY": {
-                "value": "ACTIVE_HIGH",
-                "value_src": "ip_prop"
-              }
-            }
-          },
-          "rx_0": {
-            "direction": "I",
-            "parameters": {
-              "LAYERED_METADATA": {
-                "value": "undef",
-                "value_src": "default_prop"
-              }
-            }
-          },
-          "tx_0": {
-            "direction": "O"
-          },
-          "tx_en_0": {
-            "direction": "O"
-          },
-          "rx_1": {
-            "direction": "I",
-            "parameters": {
-              "LAYERED_METADATA": {
-                "value": "undef",
-                "value_src": "default_prop"
-              }
-            }
-          },
-          "tx_1": {
-            "direction": "O"
-          },
-          "tx_en_1": {
-            "direction": "O"
-          },
-          "rx": {
-            "direction": "O"
-          },
-          "tx": {
-            "direction": "I"
-          },
-          "override": {
-            "direction": "I"
-          },
-          "rx_valid": {
-            "direction": "I"
-          },
-          "send_log": {
-            "direction": "O",
-            "left": "7",
-            "right": "0"
-          },
-          "ready": {
-            "direction": "O"
-          },
-          "log_stats": {
-            "direction": "O",
-            "left": "383",
-            "right": "0"
-          },
-          "spi_byte_done": {
-            "direction": "I"
-          },
-          "cruise_hud_sample": {
-            "direction": "O",
-            "left": "17",
-            "right": "0"
-          },
-          "diag_original_stats": {
-            "direction": "O",
-            "left": "47",
-            "right": "0"
-          },
-          "diag_link": {
-            "direction": "O",
-            "left": "8",
-            "right": "0"
-          }
-        }
-      },
       "flexray_log_can_diagnostics_0": {
         "vlnv": "xilinx.com:module_ref:flexray_log_can_diagnostics:1.0",
         "ip_revision": "1",
@@ -1067,6 +944,11 @@
         "xci_name": "bendbeam_flexray_torque_inter_0_2",
         "xci_path": "ip\\bendbeam_flexray_torque_inter_0_2\\bendbeam_flexray_torque_inter_0_2.xci",
         "inst_hier_path": "flexray_torque_inter_0",
+        "parameters": {
+          "SYNC_TIMEOUT_CYCLES": {
+            "value": "8000000"
+          }
+        },
         "reference_info": {
           "ref_type": "hdl",
           "ref_name": "flexray_torque_intercept",
@@ -1142,6 +1024,125 @@
           },
           "diag_link": {
             "direction": "I",
+            "left": "8",
+            "right": "0"
+          }
+        }
+      },
+      "flexray_interceptor_0": {
+        "vlnv": "xilinx.com:module_ref:flexray_interceptor:1.0",
+        "ip_revision": "1",
+        "xci_name": "bendbeam_flexray_interceptor_0_2",
+        "xci_path": "ip\\bendbeam_flexray_interceptor_0_2\\bendbeam_flexray_interceptor_0_2.xci",
+        "inst_hier_path": "flexray_interceptor_0",
+        "reference_info": {
+          "ref_type": "hdl",
+          "ref_name": "flexray_interceptor",
+          "boundary_crc": "0x0"
+        },
+        "ports": {
+          "clk": {
+            "type": "clk",
+            "direction": "I",
+            "parameters": {
+              "ASSOCIATED_RESET": {
+                "value": "rst",
+                "value_src": "constant"
+              },
+              "FREQ_HZ": {
+                "value": "80000000",
+                "value_src": "ip_prop"
+              },
+              "PHASE": {
+                "value": "0.0",
+                "value_src": "ip_prop"
+              },
+              "CLK_DOMAIN": {
+                "value": "/clk_wiz_0_clk_out1",
+                "value_src": "ip_prop"
+              }
+            }
+          },
+          "rst": {
+            "type": "rst",
+            "direction": "I",
+            "parameters": {
+              "POLARITY": {
+                "value": "ACTIVE_HIGH",
+                "value_src": "ip_prop"
+              }
+            }
+          },
+          "rx_0": {
+            "direction": "I",
+            "parameters": {
+              "LAYERED_METADATA": {
+                "value": "undef",
+                "value_src": "default_prop"
+              }
+            }
+          },
+          "tx_0": {
+            "direction": "O"
+          },
+          "tx_en_0": {
+            "direction": "O"
+          },
+          "rx_1": {
+            "direction": "I",
+            "parameters": {
+              "LAYERED_METADATA": {
+                "value": "undef",
+                "value_src": "default_prop"
+              }
+            }
+          },
+          "tx_1": {
+            "direction": "O"
+          },
+          "tx_en_1": {
+            "direction": "O"
+          },
+          "rx": {
+            "direction": "O"
+          },
+          "tx": {
+            "direction": "I"
+          },
+          "override": {
+            "direction": "I"
+          },
+          "rx_valid": {
+            "direction": "I"
+          },
+          "send_log": {
+            "direction": "O",
+            "left": "7",
+            "right": "0"
+          },
+          "ready": {
+            "direction": "O"
+          },
+          "log_stats": {
+            "direction": "O",
+            "left": "383",
+            "right": "0"
+          },
+          "spi_byte_done": {
+            "direction": "I"
+          },
+          "cruise_hud_sample": {
+            "direction": "O",
+            "left": "17",
+            "right": "0"
+          },
+          "diag_original_stats": {
+            "direction": "O",
+            "left": "47",
+            "right": "0"
+          },
+          "diag_link": {
+            "direction": "O",
             "left": "8",
             "right": "0"
           }
@@ -1243,24 +1244,24 @@
       "clk_wiz_0_clk_out1": {
         "ports": [
           "clk_wiz_0/clk_out1",
-          "SPI_SLAVE_0/CLK",
           "divider_1/clk",
           "flexray_can_telemetry_0/src_clk",
           "control_snapshot_0/dst_clk",
-          "flexray_interceptor_0/clk",
-          "flexray_log_can_diagnostics_0/src_clk",
+          "SPI_SLAVE_0/CLK",
           "joystick_decoder_0/hud_src_clk",
-          "flexray_torque_inter_0/clk"
+          "flexray_log_can_diagnostics_0/src_clk",
+          "flexray_torque_inter_0/clk",
+          "flexray_interceptor_0/clk"
         ]
       },
       "clk_wiz_0_clk_out3": {
         "ports": [
           "clk_wiz_0/clk_out3",
-          "joystick_decoder_0/clk",
           "flexray_can_telemetry_0/dst_clk",
           "control_snapshot_0/src_clk",
-          "flexray_log_can_diagnostics_0/dst_clk",
-          "can_telemetry_mux_0/clk"
+          "can_telemetry_mux_0/clk",
+          "joystick_decoder_0/clk",
+          "flexray_log_can_diagnostics_0/dst_clk"
         ]
       },
       "control_snapshot_0_enable_out": {
@@ -1303,6 +1304,12 @@
         "ports": [
           "flexray_interceptor_0/cruise_hud_sample",
           "joystick_decoder_0/cruise_hud_sample"
+        ]
+      },
+      "flexray_interceptor_0_diag_link": {
+        "ports": [
+          "flexray_interceptor_0/diag_link",
+          "flexray_torque_inter_0/diag_link"
         ]
       },
       "flexray_interceptor_0_diag_original_stats": {
@@ -1465,22 +1472,16 @@
       "util_vector_logic_0_Res": {
         "ports": [
           "util_vector_logic_0/Res",
-          "SPI_SLAVE_0/RST",
           "divider_1/rst",
           "clk_wiz_0/reset",
-          "joystick_decoder_0/rst",
           "flexray_can_telemetry_0/rst",
           "control_snapshot_0/rst",
-          "flexray_interceptor_0/rst",
-          "flexray_log_can_diagnostics_0/rst",
           "can_telemetry_mux_0/rst",
-          "flexray_torque_inter_0/rst"
-        ]
-      },
-      "flexray_interceptor_0_diag_link": {
-        "ports": [
-          "flexray_interceptor_0/diag_link",
-          "flexray_torque_inter_0/diag_link"
+          "SPI_SLAVE_0/RST",
+          "joystick_decoder_0/rst",
+          "flexray_log_can_diagnostics_0/rst",
+          "flexray_torque_inter_0/rst",
+          "flexray_interceptor_0/rst"
         ]
       }
     }

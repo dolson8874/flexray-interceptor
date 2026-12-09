@@ -18,7 +18,7 @@
         "PACKAGE": [ { "value": "csga324" } ],
         "PREFHDL": [ { "value": "VHDL" } ],
         "SILICON_REVISION": [ { "value": "" } ],
-        "SIMULATOR_LANGUAGE": [ { "value": "MIXED" } ],
+        "SIMULATOR_LANGUAGE": [ { "value": "VHDL" } ],
         "SPEEDGRADE": [ { "value": "-1Q" } ],
         "STATIC_POWER": [ { "value": "" } ],
         "TEMPERATURE_GRADE": [ { "value": "Q" } ]
